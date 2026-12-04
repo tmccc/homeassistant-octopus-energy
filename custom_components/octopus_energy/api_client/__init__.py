@@ -127,6 +127,38 @@ account_query = '''query {{
   }}
 }}'''
 
+electricity_meter_readings_query = '''
+query ElectricityMeterReadings($accountNumber: String!, $limit: Int!) {
+  account(accountNumber: $accountNumber) {
+    electricityAgreements(active: true) {
+      meterPoint {
+        mpan
+        direction
+        meters(includeInactive: false) {
+          serial_number: serialNumber
+          readings(first: $limit) {
+            pageInfo { hasNextPage }
+            edges {
+              node {
+                read_at: readAt
+                reading_source: readingSource
+                reading_type: readingType
+                registers {
+                  identifier
+                  name
+                  value
+                  is_quarantined: isQuarantined
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+'''
+
 live_consumption_query = '''query {{
 	smartMeterTelemetry(
     deviceId: "{device_id}"
@@ -1123,6 +1155,50 @@ class OctopusEnergyApiClient:
       raise TimeoutException()
 
     return None
+
+  async def async_get_electricity_meter_readings(self, account_id: str, limit: int, mpan: str | None = None) -> list[dict]:
+    """Get one page of cumulative register readings per active electricity meter."""
+    await self.async_refresh_token()
+
+    try:
+      client = await self._create_client_session()
+      url = f'{self._base_url}/v1/graphql/'
+      payload = {
+        "query": electricity_meter_readings_query,
+        "variables": { "accountNumber": account_id, "limit": limit },
+      }
+      headers = { "Authorization": self._graphql_token, integration_context_header: "electricity-meter-readings" }
+      async with client.post(url, json=payload, headers=headers) as response:
+        body = await self.__async_read_response__(response, url)
+    except TimeoutError:
+      _LOGGER.warning(f'Failed to connect. Timeout of {self._timeout} exceeded.')
+      raise TimeoutException()
+
+    account = ((body or {}).get("data") or {}).get("account")
+    if account is None:
+      raise RequestException("Failed to retrieve electricity meter readings", ["No account data returned"])
+
+    meters = {}
+    for agreement in account.get("electricityAgreements") or []:
+      meter_point = (agreement or {}).get("meterPoint")
+      if meter_point is None or (mpan is not None and meter_point["mpan"] != mpan):
+        continue
+      for meter in meter_point.get("meters") or []:
+        if meter is None:
+          continue
+        connection = meter.get("readings")
+        key = (meter_point["mpan"], meter["serial_number"])
+        meters[key] = {
+          "mpan": meter_point["mpan"],
+          "direction": meter_point.get("direction"),
+          "serial_number": meter["serial_number"],
+          "readings": None if connection is None else [
+            edge["node"] for edge in connection["edges"] if edge and edge.get("node") is not None
+          ],
+          "has_more": None if connection is None else connection["pageInfo"]["hasNextPage"],
+        }
+
+    return list(meters.values())
 
   async def async_run_graphql_query(self, query: str, variables: dict | None = None, target: str = "octopus"):
     """Runs an arbitrary graphql query/mutation. This is intended to be used for debugging purposes only.

@@ -277,6 +277,18 @@ For removing all external statistics that are associated with meters that don't 
 
 Removes all cache files that the integration has stored on disk (e.g. account, tariff and intelligent device caches), forcing the affected data to be reloaded from the API. This is useful if you suspect cached data has become stale or corrupted.
 
+### octopus_energy.get_electricity_meter_readings
+
+Returns one page of cumulative register readings from Octopus for the active electricity meters on a configured account. This includes any opening or customer-submitted readings Octopus returns in that page. Use `response_variable` to access the result in a script or automation.
+
+| Attribute | Optional | Description |
+| --- | --- | --- |
+| `data.account_id` | `no` | The Octopus account number configured in Home Assistant. |
+| `data.mpan` | `yes` | The meter point number to include. The default includes all active electricity meters on the account. |
+| `data.limit` | `yes` | Maximum readings per meter from 1 to 50, default 10. |
+
+Each item in the returned `meters` list contains `mpan`, `direction`, `serial_number`, `readings` and `has_more`. Each reading includes its timestamp, source, type and register values where Octopus provides them. An empty `readings` list means Octopus returned no readings for the meter. `null` means Octopus did not provide a readings result for that meter.
+
 ### octopus_energy.run_graphql_query
 
 Runs an arbitrary graphql query/mutation against a given account. This is intended to be used for debugging purposes only, and is not intended to be relied upon within automations/scripts.

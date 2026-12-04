@@ -5,7 +5,7 @@ import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
 
 from homeassistant.core import SupportsResponse
-from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.components.recorder import get_instance
 from homeassistant.util.dt import (utcnow, as_local)
@@ -541,6 +541,35 @@ def setup(hass, config):
 
   hass.services.register(DOMAIN, "clear_all_cache_files", clear_all_cache_files)
 
+  def get_account_client(account_id):
+    client = hass.data.get(DOMAIN, {}).get(account_id, {}).get(DATA_CLIENT)
+    if client is None:
+      raise ServiceValidationError(f"Could not find an account with the id '{account_id}'")
+    return client
+
+  async def get_electricity_meter_readings(call):
+    account_id = call.data[CONFIG_ACCOUNT_ID]
+    client = get_account_client(account_id)
+    try:
+      meters = await client.async_get_electricity_meter_readings(
+        account_id, call.data["limit"], call.data.get("mpan")
+      )
+    except ApiException as error:
+      raise HomeAssistantError(f"Could not retrieve electricity meter readings. {api_exception_to_string(error)}") from error
+    return { "meters": meters }
+
+  hass.services.register(
+    DOMAIN,
+    "get_electricity_meter_readings",
+    get_electricity_meter_readings,
+    schema=vol.Schema({
+      vol.Required(CONFIG_ACCOUNT_ID): cv.string,
+      vol.Optional("mpan"): cv.string,
+      vol.Optional("limit", default=10): vol.All(cv.positive_int, vol.Range(min=1, max=50)),
+    }),
+    supports_response=SupportsResponse.ONLY,
+  )
+
   last_graphql_query_at: datetime | None = None
 
   async def run_graphql_query(call):
@@ -551,13 +580,9 @@ def setup(hass, config):
     if last_graphql_query_at is not None and (last_graphql_query_at + RUN_GRAPHQL_QUERY_MINIMUM_INTERVAL) > current:
       raise ServiceValidationError(f"This service can only be called once every minute. Please try again after {as_local((last_graphql_query_at + RUN_GRAPHQL_QUERY_MINIMUM_INTERVAL)).isoformat()}")
 
-    account_id = call.data[CONFIG_ACCOUNT_ID]
-    if DOMAIN not in hass.data or account_id not in hass.data[DOMAIN] or DATA_CLIENT not in hass.data[DOMAIN][account_id]:
-      raise ServiceValidationError(f"Could not find an account with the id '{account_id}'")
-
+    client = get_account_client(call.data[CONFIG_ACCOUNT_ID])
     last_graphql_query_at = current
 
-    client = hass.data[DOMAIN][account_id][DATA_CLIENT]
     return await client.async_run_graphql_query(call.data["query"], call.data.get("variables"), call.data["target"])
 
   hass.services.register(
