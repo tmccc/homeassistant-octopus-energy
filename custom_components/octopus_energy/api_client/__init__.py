@@ -24,6 +24,7 @@ from .wheel_of_fortune import WheelOfFortuneSpinsResponse
 from .free_electricity_sessions import FreeElectricitySession, FreeElectricitySessionsResponse
 from .heat_pump import HeatPumpResponse
 from .intelligent_device_settings import IntelligentDeviceSettingPreferenceSchedule, IntelligentDeviceSettings
+from .rest_api import async_execute_rest_operation
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1200,8 +1201,17 @@ class OctopusEnergyApiClient:
 
     return list(meters.values())
 
+  async def async_run_rest_operation(
+    self, operation: str, path_parameters: dict, query_parameters: dict, *, max_pages: int = 1,
+  ) -> dict:
+    """Read a documented UK REST operation using the configured client."""
+    session = await self._create_client_session()
+    return await async_execute_rest_operation(
+      session, self._api_key, operation, path_parameters, query_parameters, max_pages=max_pages,
+    )
+
   async def async_run_graphql_query(self, query: str, variables: dict | None = None, target: str = "octopus"):
-    """Runs an arbitrary graphql query/mutation. This is intended to be used for debugging purposes only.
+    """Run a GraphQL operation and return the provider's response envelope.
 
     `target` determines which graphql endpoint the query is sent to - "octopus" for the standard api, or "kraken" for the backend api.
     """
@@ -1223,7 +1233,7 @@ class OctopusEnergyApiClient:
         payload["variables"] = variables
 
       headers = { "Authorization": f"{self._graphql_token}" }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with client.post(url, json=payload, headers=headers, timeout=self._timeout, allow_redirects=False) as response:
         # Errors are surfaced to the caller as part of the response, rather than raised, so they can be inspected for debugging purposes
         return await self.__async_read_response__(response, url, ignore_errors=True)
 

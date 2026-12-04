@@ -14,9 +14,10 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/tmccc/homeassistant-octopus-energy/issues",
   "requirements": [
+    "graphql-core>=3.2.6,<4",
     "pydantic"
   ],
   "ssdp": [],
-  "version": "19.3.0+local.1",
+  "version": "19.3.1+local.1",
   "zeroconf": []
 }

@@ -33,7 +33,7 @@ get_electricity_meter_readings:
 
 run_graphql_query:
   name: Run graphql query
-  description: Runs an arbitrary graphql query/mutation against a given account. This is intended to be used for debugging purposes only and can only be called once every minute.
+  description: Runs an arbitrary GraphQL request for debugging. Requires a Home Assistant administrator and can only be called once every minute.
   fields:
     account_id:
       name: Account id
@@ -394,3 +394,150 @@ get_point_in_time_intelligent_dispatch_history:
       description: The datetime of the point in time to retrieve the application intelligent dispatch history for
       selector:
         datetime:
+list_api_operations:
+  name: List Octopus API operations
+  description: Lists documented UK REST and GraphQL customer operations and their parameters. Requires a Home Assistant administrator.
+  fields:
+    operation_type:
+      name: Operation type
+      default: all
+      selector:
+        select:
+          options:
+            - label: All operations
+              value: all
+            - label: GraphQL queries
+              value: query
+            - label: GraphQL mutations
+              value: mutation
+            - label: REST
+              value: rest
+    operation:
+      name: Operation name
+      description: Leave blank to list every operation of the selected type.
+      selector:
+        text:
+
+call_graphql_operation:
+  name: Call an Octopus GraphQL operation
+  description: Runs a documented customer operation. Mutations may change your Octopus account. Requires a Home Assistant administrator.
+  fields:
+    account_id:
+      name: Octopus account ID
+      description: Leave blank when one Octopus account is configured.
+      selector:
+        text:
+    operation:
+      name: Operation name
+      required: true
+      selector:
+        text:
+    operation_type:
+      name: Operation type
+      default: query
+      selector:
+        select:
+          options:
+            - label: Query
+              value: query
+            - label: Mutation
+              value: mutation
+    arguments:
+      name: Arguments
+      description: The named inputs listed in the Octopus API catalogue.
+      selector:
+        object:
+    selection:
+      name: Fields to return
+      description: GraphQL fields enclosed in braces, required for object and list-of-object responses.
+      selector:
+        text:
+          multiline: true
+    selection_variables:
+      name: Selection variables
+      description: Optional nested field variables, each with a type and value.
+      selector:
+        object:
+
+call_rest_operation:
+  name: Call an Octopus REST operation
+  description: Reads a documented UK REST endpoint. Requires a Home Assistant administrator.
+  fields:
+    account_id:
+      name: Octopus account ID
+      description: Leave blank when one Octopus account is configured.
+      selector:
+        text:
+    operation:
+      name: Operation name
+      required: true
+      selector:
+        text:
+    path_parameters:
+      name: Path parameters
+      selector:
+        object:
+    query_parameters:
+      name: Query parameters
+      selector:
+        object:
+    max_pages:
+      name: Maximum pages
+      description: Follow up to this many pages for an operation that returns pages.
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+
+get_customer_billing:
+  name: Get Octopus billing
+  description: Reads the account balance, recent bills and transactions. Requires a Home Assistant administrator.
+  fields:
+    account_id:
+      name: Octopus account ID
+      description: Leave blank when one Octopus account is configured.
+      selector:
+        text:
+    statement_limit:
+      name: Maximum statements
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+    transaction_limit:
+      name: Maximum transactions
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+
+get_electricity_meter_status:
+  name: Get Octopus electricity meter status
+  description: Reads supply status, agreements, and any reported smart tariff onboarding. Requires a Home Assistant administrator.
+  fields:
+    account_id:
+      name: Octopus account ID
+      description: Leave blank when one Octopus account is configured.
+      selector:
+        text:
+    mpan:
+      name: Meter point number
+      description: Leave blank to include all electricity meter points returned by Octopus.
+      selector:
+        text:
+
+get_smart_meter_data_preferences:
+  name: Get Octopus smart meter data preferences
+  description: Reads the recorded meter reading frequency and analysis consent. Requires a Home Assistant administrator.
+  fields:
+    account_id:
+      name: Octopus account ID
+      description: Leave blank when one Octopus account is configured.
+      selector:
+        text:

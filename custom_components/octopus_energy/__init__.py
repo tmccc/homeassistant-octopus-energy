@@ -7,6 +7,7 @@ import homeassistant.helpers.config_validation as cv
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.components.recorder import get_instance
 from homeassistant.util.dt import (utcnow, as_local)
 from homeassistant.const import (
@@ -33,6 +34,7 @@ from .config.tariff_comparison import async_migrate_tariff_comparison_config
 
 from .config.main import async_migrate_main_config
 from .config.cost_tracker import async_migrate_cost_tracker_config, build_cost_tracker_unique_id
+from .customer_api_services import async_register_customer_api_services, get_account_client
 from .utils import get_active_tariff, get_tariff_parts
 from .utils.debug_overrides import async_get_account_debug_override, async_get_meter_debug_override
 from .utils.error import api_exception_to_string
@@ -509,8 +511,9 @@ async def async_unload_entry(hass, entry):
 
     return unload_ok
 
-def setup(hass, config):
+async def async_setup(hass, config):
   """Set up is called when Home Assistant is loading our component."""
+  async_register_customer_api_services(hass)
 
   def purge_invalid_external_statistic_ids(call):
     """Handle the service call."""
@@ -532,24 +535,18 @@ def setup(hass, config):
       get_instance(hass).async_clear_statistics(external_statistic_ids_to_remove)
       _LOGGER.debug(f'Removing the following external statistics: {external_statistic_ids_to_remove}')
 
-  hass.services.register(DOMAIN, "purge_invalid_external_statistic_ids", purge_invalid_external_statistic_ids)
+  hass.services.async_register(DOMAIN, "purge_invalid_external_statistic_ids", purge_invalid_external_statistic_ids)
 
   async def clear_all_cache_files(call):
     """Handle the service call."""
     cleared_files = await hass.async_add_executor_job(clear_cache_files, hass)
     _LOGGER.debug(f"Cleared the following cache files: {cleared_files}")
 
-  hass.services.register(DOMAIN, "clear_all_cache_files", clear_all_cache_files)
-
-  def get_account_client(account_id):
-    client = hass.data.get(DOMAIN, {}).get(account_id, {}).get(DATA_CLIENT)
-    if client is None:
-      raise ServiceValidationError(f"Could not find an account with the id '{account_id}'")
-    return client
+  hass.services.async_register(DOMAIN, "clear_all_cache_files", clear_all_cache_files)
 
   async def get_electricity_meter_readings(call):
     account_id = call.data[CONFIG_ACCOUNT_ID]
-    client = get_account_client(account_id)
+    client = get_account_client(hass, account_id)
     try:
       meters = await client.async_get_electricity_meter_readings(
         account_id, call.data["limit"], call.data.get("mpan")
@@ -558,7 +555,7 @@ def setup(hass, config):
       raise HomeAssistantError(f"Could not retrieve electricity meter readings. {api_exception_to_string(error)}") from error
     return { "meters": meters }
 
-  hass.services.register(
+  hass.services.async_register(
     DOMAIN,
     "get_electricity_meter_readings",
     get_electricity_meter_readings,
@@ -580,12 +577,13 @@ def setup(hass, config):
     if last_graphql_query_at is not None and (last_graphql_query_at + RUN_GRAPHQL_QUERY_MINIMUM_INTERVAL) > current:
       raise ServiceValidationError(f"This service can only be called once every minute. Please try again after {as_local((last_graphql_query_at + RUN_GRAPHQL_QUERY_MINIMUM_INTERVAL)).isoformat()}")
 
-    client = get_account_client(call.data[CONFIG_ACCOUNT_ID])
+    client = get_account_client(hass, call.data[CONFIG_ACCOUNT_ID])
     last_graphql_query_at = current
 
     return await client.async_run_graphql_query(call.data["query"], call.data.get("variables"), call.data["target"])
 
-  hass.services.register(
+  async_register_admin_service(
+    hass,
     DOMAIN,
     "run_graphql_query",
     run_graphql_query,

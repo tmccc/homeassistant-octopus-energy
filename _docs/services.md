@@ -291,7 +291,7 @@ Each item in the returned `meters` list contains `mpan`, `direction`, `serial_nu
 
 ### octopus_energy.run_graphql_query
 
-Runs an arbitrary graphql query/mutation against a given account. This is intended to be used for debugging purposes only, and is not intended to be relied upon within automations/scripts.
+Runs an arbitrary GraphQL query or mutation against a given account for debugging. This action requires a Home Assistant administrator. Use `octopus_energy.call_graphql_operation` for customer API automations and scripts.
 
 !!! warning
 
@@ -305,6 +305,68 @@ Runs an arbitrary graphql query/mutation against a given account. This is intend
 | `data.target`     | `yes`  | Which graphql endpoint to target - `octopus` or `kraken`. |
 
 This service returns the raw response (including any `errors`) from the graphql endpoint, so it can be inspected when reporting/diagnosing issues.
+
+## Octopus Energy UK customer API
+
+These actions are available under **Developer Tools → Actions** to Home Assistant administrators. In scripts and automations, set `response_variable` to use the result. Authenticated operations use the API key from the selected integration account. If there is only one account, you can omit `account_id`. Public REST reads require no account selection. Octopus applies its own permissions to each request, including role, account and product eligibility.
+
+### octopus_energy.list_api_operations
+
+Returns the bundled operation catalogue. Use `operation_type` to filter to `rest`, `query` or `mutation`, and `operation` to look up one name. GraphQL entries list argument types, which arguments are required, any schema defaults, whether you need to select return fields, and Octopus's published customer permissions. REST entries show path and query parameters, whether a key is used, and which endpoints support pagination.
+
+The GraphQL catalogue is a snapshot of the UK reference operations for which Octopus lists the Customer viewer as allowed. REST covers the documented customer and public energy data reads, including products, grid areas, consumption, tariff rates and standing charges. Partner, call-centre and account acquisition workflows use their own access. See the [Octopus GraphQL reference](https://developer.oegb-kraken.energy/graphql/reference/) and [REST endpoint guide](https://developer.oegb-kraken.energy/guides/rest/api-endpoints/).
+
+### octopus_energy.call_graphql_operation
+
+Set `operation` to a field from the catalogue, `operation_type` to `query` or `mutation` (default `query`), and `arguments` to the root field's inputs as a mapping. When an operation has an `accountNumber` argument and you omit it, the action uses the selected integration account's number. A number explicitly supplied in the arguments is sent to Octopus for authorization with the selected account's key.
+
+For object, interface or union responses, set `selection` to the fields you need, enclosed in braces. Nested fields, aliases, inline fragments and directives are supported. You can pass nested field arguments inline, use the root argument variables, or declare additional `selection_variables` as a mapping of variable names to `{type, value}`. Scalars and enums return their values directly. The response carries Octopus's GraphQL `data` and any `errors`. Check for `errors` when handling a response, as Octopus can return data and errors together. Invoke a mutation only when you intend to perform the corresponding operation on your Octopus account.
+
+```yaml
+action: octopus_energy.call_graphql_operation
+data:
+  operation: account
+  selection: |
+    {
+      status
+      bills(first: $limit) {
+        pageInfo { hasNextPage }
+        edges { node { issuedDate } }
+      }
+    }
+  selection_variables:
+    limit:
+      type: Int!
+      value: 3
+response_variable: octopus_account
+```
+
+### octopus_energy.call_rest_operation
+
+Set `operation` to a REST operation name and supply the required `path_parameters` and optional `query_parameters` as mappings. For `account`, `path_parameters.account_number` defaults to the selected account number. The action returns Octopus's JSON fields and units. For paginated operations, `max_pages` defaults to 1 and can be set from 1 to 50. `results` combines pages in order and `next` is the first uncollected page URL, if any. Resume by passing its page parameters back to the same action as `query_parameters`.
+
+```yaml
+action: octopus_energy.call_rest_operation
+data:
+  operation: products
+  query_parameters:
+    is_business: false
+response_variable: octopus_products
+```
+
+### octopus_energy.get_customer_billing
+
+Returns balance, issued bill summaries, transactions and flags for further pages. `statement_limit` and `transaction_limit` each default to 10 and can be set from 1 to 50. Money values use integer `amount_minor_units` and an ISO currency code, for example `1234` with `GBP` represents £12.34.
+
+### octopus_energy.get_electricity_meter_status
+
+Returns the account status, recorded consents and electricity meter points with current or pending agreements. Meter status includes tariff and supply dates, the last validated reading date and smart-tariff onboarding when Octopus provides it. Optionally use `mpan` to limit the result to one meter point. An empty or absent onboarding status leaves eligibility unknown.
+
+### octopus_energy.get_smart_meter_data_preferences
+
+Returns Octopus's recorded reading frequency and consent for reading analysis, when available to the account.
+
+## Previous consumption
 
 ### octopus_energy.refresh_previous_consumption_data
 

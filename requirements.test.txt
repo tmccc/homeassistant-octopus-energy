@@ -3,6 +3,7 @@ pytest-socket
 pytest-asyncio
 mock
 homeassistant==2025.11.0
+graphql-core>=3.2.6,<4
 pydantic
 psutil-home-assistant
 sqlalchemy

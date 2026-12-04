@@ -1,23 +1,24 @@
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import pytest_asyncio
 import voluptuous as vol
 
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
-from custom_components.octopus_energy import setup
+from custom_components.octopus_energy import async_setup
 from custom_components.octopus_energy.api_client import TimeoutException
 from custom_components.octopus_energy.const import DATA_CLIENT, DOMAIN
 
 
-@pytest.fixture
-def registration():
+@pytest_asyncio.fixture
+async def registration():
   client = Mock(async_get_electricity_meter_readings=AsyncMock(return_value=[]))
   hass = Mock(data={DOMAIN: {"A-TEST": {DATA_CLIENT: client}}})
-  assert setup(hass, {})
+  assert await async_setup(hass, {})
   service = next(
-    call for call in hass.services.register.call_args_list
+    call for call in hass.services.async_register.call_args_list
     if call.args[:2] == (DOMAIN, "get_electricity_meter_readings")
   )
   assert service.kwargs["supports_response"] is SupportsResponse.ONLY
