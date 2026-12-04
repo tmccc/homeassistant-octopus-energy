@@ -105,7 +105,7 @@ async def async_check_valid_product(client: OctopusEnergyApiClient, product_code
   except:
     _LOGGER.debug(f"Failed to retrieve product info for '{product_code}'")
 
-def get_active_electricity_meters(current: datetime, account_info: dict) -> dict[tuple[str, str], str]:
+def get_active_electricity_meters(current: datetime, account_info: dict | None) -> dict[tuple[str, str], str]:
   unique_meters = {}
   if account_info is not None:
     if "electricity_meter_points" in account_info and account_info["electricity_meter_points"] is not None:
@@ -120,7 +120,7 @@ def get_active_electricity_meters(current: datetime, account_info: dict) -> dict
   
   return unique_meters
 
-def get_active_gas_meters(current: datetime, account_info: dict) -> dict[tuple[str, str], str]:
+def get_active_gas_meters(current: datetime, account_info: dict | None) -> dict[tuple[str, str], str]:
   unique_meters = {}
   if account_info is not None:
     if "gas_meter_points" in account_info and account_info["gas_meter_points"] is not None:
@@ -190,8 +190,9 @@ async def async_refresh_account(
         clear_issue(safe_repair_key(REPAIR_ACCOUNT_NOT_FOUND, account_id))
         clear_issue(safe_repair_key(REPAIR_INVALID_API_KEY, account_id))
 
-        previous_unique_electricity_meters = get_active_electricity_meters(current, previous_request.account) if previous_request.account is not None else {}
-        previous_unique_gas_meters = get_active_gas_meters(current, previous_request.account) if previous_request.account is not None else {}
+        # Agreements can become active between polls without changing the account payload.
+        previous_unique_electricity_meters = get_active_electricity_meters(previous_request.last_evaluated, previous_request.account)
+        previous_unique_gas_meters = get_active_gas_meters(previous_request.last_evaluated, previous_request.account)
         current_unique_electricity_meters = get_active_electricity_meters(current, account_info)
         current_unique_gas_meters = get_active_gas_meters(current, account_info)
 

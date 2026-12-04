@@ -33,8 +33,8 @@ def get_account_info(is_electricity_active = True, is_gas_active = True):
         ],
         "agreements": [
           {
-            "start": (current - timedelta(days=1)).isoformat() if is_electricity_active else (current - timedelta(days=1)).isoformat(),
-            "end": (current + timedelta(seconds=1)).isoformat() if is_electricity_active else (current - timedelta(seconds=1)).isoformat(),
+            "start": (current - timedelta(days=2)).isoformat(),
+            "end": (current + timedelta(seconds=1)).isoformat() if is_electricity_active else (current - timedelta(days=1, seconds=1)).isoformat(),
             "tariff_code": "E-1R-SUPER-GREEN-24M-21-07-30-A",
             "product_code": "SUPER-GREEN-24M-21-07-30"
           }
@@ -57,8 +57,8 @@ def get_account_info(is_electricity_active = True, is_gas_active = True):
         ],
         "agreements": [
           {
-            "start": (current - timedelta(days=1)).isoformat() if is_gas_active else (current - timedelta(days=1)).isoformat(),
-            "end": (current + timedelta(seconds=1)).isoformat() if is_gas_active else (current - timedelta(seconds=1)).isoformat(),
+            "start": (current - timedelta(days=2)).isoformat(),
+            "end": (current + timedelta(seconds=1)).isoformat() if is_gas_active else (current - timedelta(days=1, seconds=1)).isoformat(),
             "tariff_code": "G-1R-SUPER-GREEN-24M-21-07-30-A",
             "product_code": "SUPER-GREEN-24M-21-07-30"
           }
@@ -250,6 +250,40 @@ async def test_when_electricity_meter_is_missing_then_event_raised():
   assert times_raise_meter_removed_called == 1
   assert times_raise_meter_added_called == 0
   assert times_clear_issue_called == 2 + 5 # 2 expected, 5 legacy
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+  ("fuel", "meter_point", "serial_number"),
+  [
+    ("electricity", electricity_mpan, electricity_serial_number),
+    ("gas", gas_mprn, gas_serial_number),
+  ],
+)
+async def test_when_an_existing_future_agreement_starts_then_meter_added_is_raised(
+  fuel, meter_point, serial_number
+):
+  last_poll = current - timedelta(hours=7)
+  account = get_account_info(
+    is_electricity_active=fuel == "electricity",
+    is_gas_active=fuel == "gas",
+  )
+  agreement = account[f"{fuel}_meter_points"][0]["agreements"][0]
+  agreement["start"] = (current - timedelta(minutes=1)).isoformat()
+  previous_result = AccountCoordinatorResult(last_poll, 1, account)
+  added = mock.Mock()
+  removed = mock.Mock()
+  client = mock.AsyncMock(spec=OctopusEnergyApiClient)
+  client.async_get_account.return_value = account
+  client.async_get_product.return_value = {}
+
+  await async_refresh_account(
+    current, client, account_id, previous_result, mock.Mock(), mock.Mock(),
+    mock.Mock(), removed, added, mock.Mock(),
+  )
+
+  added.assert_called_once_with(meter_point, serial_number, fuel == "electricity")
+  removed.assert_not_called()
+
 
 @pytest.mark.asyncio
 async def test_when_electricity_meter_is_added_then_event_raised():
