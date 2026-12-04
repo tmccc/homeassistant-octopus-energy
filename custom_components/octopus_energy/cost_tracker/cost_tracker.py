@@ -47,10 +47,16 @@ from . import add_consumption
 from ..cost_tracker import calculate_consumption_and_cost
 from ..utils.rate_information import get_rate_index, get_unique_rates
 from ..utils.attributes import dict_to_typed_dict
-from .base import BaseCostTracker, get_cost_tracker_unique_id
+from ..utils.conversions import round_pounds
+from .base import BaseCostTracker, _charge_start, _raw_cost, get_cost_tracker_unique_id
 from ..config.cost_tracker import build_cost_tracker_unique_id
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _stored_cost(charges):
+  return round_pounds(sum(map(_raw_cost, charges)))
+
 
 class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostTracker):
   """Sensor for calculating the cost for a given sensor."""
@@ -201,6 +207,7 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
     _LOGGER.debug(f'event: {event.data}')
 
     current = now()
+    reset = self._reset_if_new_day(current)
     rates_result: ElectricityRatesCoordinatorResult = self.coordinator.data if self.coordinator is not None and self.coordinator.data is not None else None
 
     new_last_reset = None
@@ -222,25 +229,44 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
     old_value = None if old_state.state is None or old_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) else float(old_state.state)
     old_value = EnergyConverter.convert(old_value, old_state.attributes["unit_of_measurement"], UnitOfEnergy.KILO_WATT_HOUR) if "unit_of_measurement" in old_state.attributes else old_value
 
+    tracked, untracked = (self._attributes.get(key, []) or [] for key in ("tracked_charges", "untracked_charges"))
+    is_manual_reset = self._config.get(CONFIG_COST_TRACKER_MANUAL_RESET, False)
+    preserved = None
+    if not is_manual_reset:
+      active_tracked, retained_tracked = self._split_daily_charges(current, tracked)
+      active_untracked, retained_untracked = self._split_daily_charges(current, untracked)
+      tracked, untracked = active_tracked, active_untracked
+      if retained_tracked or retained_untracked:
+        # A tracker changing from manual to daily can have both old and current rows.
+        # Retain the old part of its published total without re-pricing historical charges.
+        cost = _stored_cost(retained_tracked) if self._state is None else float(self._state) - _stored_cost(tracked)
+        total = self._attributes.get("total_consumption")
+        if total is None:
+          consumption = sum(charge["consumption"] for charge in retained_tracked + retained_untracked)
+        else:
+          consumption = total - sum(charge["consumption"] for charge in tracked + untracked)
+        preserved = (retained_tracked, retained_untracked, cost, consumption)
+
     consumption_data = add_consumption(current,
-                                       self._attributes["tracked_charges"] if "tracked_charges" in self._attributes else [],
-                                       self._attributes["untracked_charges"] if "untracked_charges" in self._attributes else [],
+                                       tracked,
+                                       untracked,
                                        new_value,
                                        old_value,
                                        new_last_reset,
                                        old_last_reset,
                                        self._config[CONFIG_COST_TRACKER_ENTITY_ACCUMULATIVE_VALUE],
                                        self._attributes["is_tracking"] if "is_tracking" in self._attributes else True,
-                                       CONFIG_COST_TRACKER_MANUAL_RESET in self._config and self._config[CONFIG_COST_TRACKER_MANUAL_RESET] == True,
+                                       is_manual_reset,
                                        new_state.attributes["state_class"] if "state_class" in new_state.attributes else None)
     
     
     _LOGGER.debug(f"Consumption calculated for '{self.unique_id}': {consumption_data}")
 
     if (consumption_data is not None and rates_result is not None and rates_result.rates is not None):
-      self._reset_if_new_day(current)
-
-      self._recalculate_cost(current, consumption_data.tracked_consumption_data, consumption_data.untracked_consumption_data, rates_result.rates)
+      self._recalculate_cost(current, consumption_data.tracked_consumption_data, consumption_data.untracked_consumption_data,
+                             rates_result.rates, preserved=preserved)
+    elif reset:
+      self.async_write_ha_state()
 
   @callback
   async def async_update_cost_tracker_config(self, is_tracking_enabled: bool):
@@ -252,11 +278,7 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
   @callback
   async def async_reset_cost_tracker(self):
     """Resets the sensor"""
-    self._state = 0
-    self._attributes["tracked_charges"] = []
-    self._attributes["untracked_charges"] = []
-    self._attributes["total_consumption"] = 0
-
+    self._clear_period("tracked_charges", "untracked_charges")
     self.async_write_ha_state()
     _LOGGER.debug(f"Cost tracker '{self.unique_id}' manually reset")
 
@@ -284,7 +306,8 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
     self._recalculate_cost(now(), self._attributes["tracked_charges"], self._attributes["untracked_charges"], rates_result.rates)
     _LOGGER.debug(f"Cost tracker '{self.unique_id}' manually adjusted")
 
-  def _recalculate_cost(self, current: datetime, tracked_consumption_data: list, untracked_consumption_data: list, rates: list):
+  def _recalculate_cost(self, current: datetime, tracked_consumption_data: list, untracked_consumption_data: list,
+                        rates: list, *, preserved=None):
     target_rate = None
     if self._peak_type is not None:
       unique_rates = get_unique_rates(current, rates)
@@ -312,52 +335,46 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
     _LOGGER.debug(f"Cost calculated for '{self.unique_id}'; tracked_result: {tracked_result}; untracked_result: {untracked_result}")
 
     if tracked_result is not None and untracked_result is not None:
-      self._attributes["tracked_charges"] = list(map(lambda charge: {
-        "start": charge["start"],
-        "end": charge["end"],
-        "rate": charge["rate"],
-        "consumption": charge["consumption"],
-        "cost": charge["cost"],
-        "cost_raw": charge["cost_raw"]
-      }, tracked_result["charges"]))
-      
-      self._attributes["untracked_charges"] = list(map(lambda charge: {
-        "start": charge["start"],
-        "end": charge["end"],
-        "rate": charge["rate"],
-        "consumption": charge["consumption"],
-        "cost": charge["cost"],
-        "cost_raw": charge["cost_raw"]
-      }, untracked_result["charges"]))
-      
-      self._attributes["total_consumption"] = tracked_result["total_consumption"] + untracked_result["total_consumption"]
-      self._state = tracked_result["total_cost"]
+      tracked, untracked = tracked_result["charges"], untracked_result["charges"]
+      consumption = tracked_result["total_consumption"] + untracked_result["total_consumption"]
+      cost = tracked_result["total_cost"]
+      if preserved is not None:
+        old_tracked, old_untracked, old_cost, old_consumption = preserved
+        tracked = old_tracked + tracked
+        untracked = old_untracked + untracked
+        cost = round_pounds(old_cost + cost)
+        consumption += old_consumption
+
+      self._attributes["tracked_charges"] = tracked
+      self._attributes["untracked_charges"] = untracked
+      self._attributes["total_consumption"] = consumption
+      self._state = cost
 
       self._attributes = dict_to_typed_dict(self._attributes)
       self.async_write_ha_state()
 
   def _reset_if_new_day(self, current: datetime):
     start_of_day = as_local(current).replace(hour=0, minute=0, second=0, microsecond=0)
-    last_reset = self._last_reset
-    if last_reset is None:
-      first_intervals = [
-        intervals[0]["start"] for key in ("tracked_charges", "untracked_charges")
-        if (intervals := self._attributes.get(key))
-      ]
-      if first_intervals:
-        last_reset = as_local(min(first_intervals, key=as_utc)).replace(hour=0, minute=0, second=0, microsecond=0)
-    if last_reset is not None and last_reset < start_of_day and not self._config.get(CONFIG_COST_TRACKER_MANUAL_RESET):
-      self._state = 0
-      self._attributes["tracked_charges"] = []
-      self._attributes["untracked_charges"] = []
-      self._attributes["total_consumption"] = 0
-      self._last_reset = start_of_day
-      return True
-    if self._last_reset is None:
-      self._last_reset = last_reset or start_of_day
-      return True
+    if not self._config.get(CONFIG_COST_TRACKER_MANUAL_RESET):
+      return self._start_period(current, start_of_day, "tracked_charges", "untracked_charges")
+    if isinstance(self._last_reset, datetime):
+      return False
 
-    return False
+    earliest = min((charge["start"] for key in ("tracked_charges", "untracked_charges")
+                    for charge in self._attributes.get(key, [])), key=as_utc, default=start_of_day)
+    self._last_reset = as_local(earliest).replace(hour=0, minute=0, second=0, microsecond=0)
+    return True
+
+  @staticmethod
+  def _split_daily_charges(current: datetime, charges: list):
+    today, retained = [], []
+    now_utc = as_utc(current)
+    today_date = as_local(current).date()
+    for charge in charges:
+      start = _charge_start(charge)
+      target = today if start is not None and start <= now_utc and as_local(start).date() == today_date else retained
+      target.append(charge)
+    return today, retained
 
   @callback
   def _async_reset_at_midnight(self, current: datetime):

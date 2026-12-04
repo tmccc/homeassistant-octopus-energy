@@ -60,7 +60,9 @@ async def test_query_and_token_exchange_raise_safe_transport_errors(monkeypatch,
   assert PRIVATE_VALUE not in caplog.text
   assert caught.value.__suppress_context__ is True
   assert session.post.call_args.kwargs["allow_redirects"] is False
-  assert session.post.call_args.kwargs["timeout"] == client._timeout
+  timeout = session.post.call_args.kwargs["timeout"]
+  assert timeout.total is None
+  assert timeout.sock_connect == timeout.sock_read == 20
   assert client._is_api_key_invalid is False
   if not authenticated:
     assert client._token_retrieval_failures == 1
@@ -244,7 +246,8 @@ async def test_legacy_requests_inherit_configured_timeout():
   client = OctopusEnergyApiClient("fixture", timeout_in_seconds=7)
   try:
     session = await client._create_client_session()
-    assert session.timeout.total == session.timeout.sock_connect == session.timeout.sock_read == 7
+    assert session.timeout.total is None
+    assert session.timeout.sock_connect == session.timeout.sock_read == 7
   finally:
     await client.async_close()
   assert client._is_api_key_invalid is False

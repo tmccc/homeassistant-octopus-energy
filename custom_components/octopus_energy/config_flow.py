@@ -11,7 +11,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.helpers.typing import DiscoveryInfoType
 
-from .coordinators.account import AccountCoordinatorResult
+from .coordinators.account import ACCOUNT_REFRESH_REAUTH, AccountCoordinatorResult
 from .config.cost_tracker import build_cost_tracker_unique_id, validate_cost_tracker_config
 from .config.main import async_validate_account_credentials, async_validate_main_config
 from .const import (
@@ -301,12 +301,19 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
     )
 
   async def async_step_reauth(self, entry_data):
+    if self.context.get(ACCOUNT_REFRESH_REAUTH):
+      # A refresh can recover before Home Assistant initializes its queued flow.
+      account_data = self.hass.data.get(DOMAIN, {}).get(entry_data.get(CONFIG_ACCOUNT_ID), {})
+      if account_data.get(ACCOUNT_REFRESH_REAUTH) != self.context["entry_id"]:
+        return self.async_abort(reason="reauth_successful")
     return await self.async_step_reauth_confirm()
 
   async def async_step_reauth_confirm(self, user_input=None):
     entry = self._get_reauth_entry()
     errors = {}
     if user_input is not None:
+      # A user is replacing the credentials. Let that validation finish if a poll recovers.
+      self.context.pop(ACCOUNT_REFRESH_REAUTH, None)
       key = user_input[CONFIG_MAIN_API_KEY]
       error = await async_validate_account_credentials(entry.data[CONFIG_ACCOUNT_ID], key)
       if error is None:

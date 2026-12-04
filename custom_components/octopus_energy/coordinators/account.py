@@ -2,6 +2,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Callable
 
+from homeassistant.config_entries import ConfigEntryState, SOURCE_REAUTH
 from homeassistant.util.dt import (now)
 from homeassistant.helpers.update_coordinator import (
   DataUpdateCoordinator
@@ -10,9 +11,6 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.helpers import issue_registry as ir
 
 from ..const import (
-  CONFIG_ACCOUNT_ID,
-  CONFIG_KIND,
-  CONFIG_KIND_ACCOUNT,
   COORDINATOR_REFRESH_IN_SECONDS,
   DOMAIN,
 
@@ -30,6 +28,7 @@ from ..utils import get_active_tariff
 from ..utils.repairs import safe_repair_key
 
 _LOGGER = logging.getLogger(__name__)
+ACCOUNT_REFRESH_REAUTH = "octopus_energy_account_refresh_reauth"
 
 class AccountCoordinatorResult(BaseCoordinatorResult):
   account: dict
@@ -75,10 +74,6 @@ def raise_invalid_api_key(hass, account_id: str):
     translation_key="invalid_api_key",
     translation_placeholders={ "account_id": account_id },
   )
-  for entry in hass.config_entries.async_entries(DOMAIN, include_ignore=False):
-    if entry.data.get(CONFIG_KIND) == CONFIG_KIND_ACCOUNT and entry.data.get(CONFIG_ACCOUNT_ID) == account_id:
-      entry.async_start_reauth(hass)
-      break
 
 def raise_meter_added(hass, account_id: str, mprn_mpan: str, serial_number: str, is_electricity: bool):
   ir.async_create_issue(
@@ -236,30 +231,58 @@ async def async_refresh_account(
 
   return previous_request
 
-async def async_setup_account_info_coordinator(hass, account_id: str):
+async def async_setup_account_info_coordinator(hass, account_id: str, entry_id: str | None = None):
   async def async_update_account_data():
     """Fetch data from API endpoint."""
     # Only get data every half hour or if we don't have any data
     current = now()
-    client: OctopusEnergyApiClient = hass.data[DOMAIN][account_id][DATA_CLIENT]
+    account_data = hass.data[DOMAIN][account_id]
+    client: OctopusEnergyApiClient = account_data[DATA_CLIENT]
 
-    if DATA_ACCOUNT not in hass.data[DOMAIN][account_id] or hass.data[DOMAIN][account_id][DATA_ACCOUNT] is None:
+    previous = account_data.get(DATA_ACCOUNT)
+    if previous is None:
       raise Exception("Failed to find account information")
 
-    hass.data[DOMAIN][account_id][DATA_ACCOUNT] = await async_refresh_account(
+    def is_current_client():
+      return hass.data.get(DOMAIN, {}).get(account_id) is account_data and account_data.get(DATA_CLIENT) is client
+
+    def report_auth_failure():
+      if not is_current_client():
+        return
+      raise_invalid_api_key(hass, account_id)
+      entry = hass.config_entries.async_get_entry(entry_id) if entry_id is not None else None
+      if entry is not None and entry.state is ConfigEntryState.LOADED and entry.disabled_by is None:
+        account_data[ACCOUNT_REFRESH_REAUTH] = entry_id
+        entry.async_start_reauth(hass, context={ACCOUNT_REFRESH_REAUTH: True})
+
+    def clear_account_issue(key):
+      if is_current_client():
+        clear_issue(hass, key)
+
+    result = await async_refresh_account(
       current,
       client,
       account_id,
-      hass.data[DOMAIN][account_id][DATA_ACCOUNT],
+      previous,
       lambda: raise_account_not_found(hass, account_id),
-      lambda: raise_invalid_api_key(hass, account_id),
+      report_auth_failure,
       lambda product_code, is_electricity: raise_product_not_found(hass, product_code, is_electricity),
       lambda mprn_mpan, serial_number, is_electricity: raise_meter_removed(hass, account_id, mprn_mpan, serial_number, is_electricity),
       lambda mprn_mpan, serial_number, is_electricity: raise_meter_added(hass, account_id, mprn_mpan, serial_number, is_electricity),
-      lambda key: clear_issue(hass, key)
+      clear_account_issue,
     )
-    
-    return hass.data[DOMAIN][account_id][DATA_ACCOUNT]
+
+    if is_current_client():
+      account_data[DATA_ACCOUNT] = result
+      if result is not previous and result.last_error is None and entry_id is not None:
+        account_data.pop(ACCOUNT_REFRESH_REAUTH, None)
+        flows = hass.config_entries.flow
+        for flow in flows.async_progress_by_handler(DOMAIN, match_context={
+          "source": SOURCE_REAUTH, "entry_id": entry_id, ACCOUNT_REFRESH_REAUTH: True,
+        }):
+          flows.async_abort(flow["flow_id"])
+
+    return result
 
   hass.data[DOMAIN][account_id][DATA_ACCOUNT_COORDINATOR] = DataUpdateCoordinator(
     hass,

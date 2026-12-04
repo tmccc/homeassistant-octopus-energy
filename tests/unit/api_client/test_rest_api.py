@@ -74,6 +74,7 @@ async def test_authenticated_requests_follow_pages_and_preserve_resume_link():
   assert len(session.get.call_args_list) == 2
   assert str(session.get.call_args_list[0].args[0]) == f"{prefix}?group_by=day"
   assert all(call.kwargs["auth"] == BasicAuth("secret", "") for call in session.get.call_args_list)
+  assert all(call.kwargs["timeout"].total == 30 for call in session.get.call_args_list)
   assert json.loads(json.dumps(result)) == result
 
 

@@ -882,7 +882,7 @@ class OctopusEnergyApiClient:
     self._gas_price_cap = gas_price_cap
     self._favour_direct_debit_rates = favour_direct_debit_rates
 
-    self._timeout = aiohttp.ClientTimeout(total=timeout_in_seconds, sock_connect=timeout_in_seconds, sock_read=timeout_in_seconds)
+    self._timeout = aiohttp.ClientTimeout(total=None, sock_connect=timeout_in_seconds, sock_read=timeout_in_seconds)
     self._default_headers = { "user-agent": INTEGRATION_USER_AGENT }
 
     self._session = None

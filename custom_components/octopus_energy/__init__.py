@@ -536,7 +536,7 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
       except:
         hass.data[DOMAIN][account_id][key] = HeatPumpCoordinatorResult(now, 1, heat_pump_id, await async_load_cached_heat_pump(hass, account_id, heat_pump_id))
 
-  await async_setup_account_info_coordinator(hass, account_id)
+  await async_setup_account_info_coordinator(hass, account_id, entry_id)
 
   await async_setup_power_up_down_coordinators(hass, account_id)
 

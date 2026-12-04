@@ -1,6 +1,8 @@
 """Account setup, service authorization and entity migration regressions."""
 
+import asyncio
 import json
+from datetime import timedelta
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -8,7 +10,7 @@ from unittest.mock import AsyncMock, Mock
 from homeassistant import loader
 from homeassistant.auth import auth_manager_from_config
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
-from homeassistant.config_entries import ConfigEntries, ConfigEntry, ConfigEntryState
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntries, ConfigEntry, ConfigEntryState
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import device_registry as dr, entity_registry as er, frame, issue_registry as ir
@@ -16,7 +18,8 @@ import pytest
 import pytest_asyncio
 
 from custom_components import octopus_energy
-from custom_components.octopus_energy.api_client import ConnectionException, ServerException
+from custom_components.octopus_energy import config_flow
+from custom_components.octopus_energy.api_client import AuthenticationException, ConnectionException, ServerException
 from custom_components.octopus_energy.const import (
   CONFIG_ACCOUNT_ID,
   CONFIG_COST_TRACKER_NAME,
@@ -26,10 +29,12 @@ from custom_components.octopus_energy.const import (
   CONFIG_MAIN_API_KEY,
   CONFIG_VERSION,
   DATA_ACCOUNT,
+  DATA_ACCOUNT_COORDINATOR,
   DATA_CLIENT,
   DATA_INTELLIGENT_DEVICES,
   DOMAIN,
 )
+from custom_components.octopus_energy.coordinators import account
 from custom_components.octopus_energy.cost_tracker.base import get_cost_tracker_unique_id
 
 
@@ -134,6 +139,111 @@ async def test_account_loads_without_intelligent_devices_when_the_api_and_cache_
   assert hass.data[DOMAIN][ACCOUNT][DATA_INTELLIGENT_DEVICES].devices == []
   assert hass.data[DOMAIN][ACCOUNT][DATA_CLIENT] is client
   client.async_get_intelligent_devices.assert_awaited_once_with(ACCOUNT)
+
+
+async def setup_account_reauth(hass, monkeypatch):
+  client = SimpleNamespace(
+    async_get_account=AsyncMock(side_effect=[EMPTY_ACCOUNT, AuthenticationException("fixture auth failure", []), EMPTY_ACCOUNT]),
+    async_get_intelligent_devices=AsyncMock(return_value=[]),
+    async_close=AsyncMock(),
+  )
+  monkeypatch.setattr(octopus_energy, "OctopusEnergyApiClient", Mock(return_value=client))
+  monkeypatch.setattr(octopus_energy, "async_setup_power_up_down_coordinators", AsyncMock())
+  monkeypatch.setattr(octopus_energy, "async_setup_intelligent_devices_coordinator", AsyncMock())
+  entry = config_entry(hass, CONFIG_KIND_ACCOUNT, **{CONFIG_MAIN_API_KEY: "fixture-key"})
+  await setup_entry(hass, monkeypatch, entry)
+  assert entry.state is ConfigEntryState.LOADED
+  runtime = hass.data[DOMAIN][ACCOUNT]
+  current = runtime[DATA_ACCOUNT].last_evaluated + timedelta(days=1)
+  monkeypatch.setattr(account, "now", lambda: current)
+  return entry, runtime[DATA_ACCOUNT_COORDINATOR]
+
+
+def auth_flows(hass, entry):
+  return list(entry.async_get_active_flows(hass, {SOURCE_REAUTH}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("external_reauth_uses_same_entry", [False, True])
+async def test_recovery_only_dismisses_runtime_reauth_for_its_own_entry(hass, monkeypatch, external_reauth_uses_same_entry):
+  entry, coordinator = await setup_account_reauth(hass, monkeypatch)
+  external_entry = entry if external_reauth_uses_same_entry else config_entry(
+    hass, CONFIG_KIND_ACCOUNT, **{CONFIG_MAIN_API_KEY: "other-fixture-key", CONFIG_ACCOUNT_ID: "A-OTHER000"},
+  )
+  external_entry.async_start_reauth(hass)
+  await hass.async_block_till_done()
+  external_flow, = auth_flows(hass, external_entry)
+
+  await coordinator.async_refresh()
+  await hass.async_block_till_done()
+  if not external_reauth_uses_same_entry:
+    runtime_flow, = auth_flows(hass, entry)
+    assert runtime_flow["context"][account.ACCOUNT_REFRESH_REAUTH] is True
+    issue = ir.async_get(hass).async_get_issue("homeassistant", f"config_entry_reauth_{DOMAIN}_{entry.entry_id}")
+    assert issue.data["flow_id"] == runtime_flow["flow_id"]
+  else:
+    assert auth_flows(hass, entry) == [external_flow]
+
+  await coordinator.async_refresh()
+  await hass.async_block_till_done()
+
+  if not external_reauth_uses_same_entry:
+    assert auth_flows(hass, entry) == []
+    assert ir.async_get(hass).async_get_issue("homeassistant", f"config_entry_reauth_{DOMAIN}_{entry.entry_id}") is None
+  assert auth_flows(hass, external_entry) == [external_flow]
+
+
+@pytest.mark.asyncio
+async def test_pending_runtime_reauth_does_not_open_after_account_recovers(hass, monkeypatch):
+  entry, coordinator = await setup_account_reauth(hass, monkeypatch)
+  flows = hass.config_entries.flow
+  create_flow = flows.async_create_flow
+  starting = asyncio.Event()
+  resume = asyncio.Event()
+
+  async def delay_creation(*args, **kwargs):
+    starting.set()
+    await resume.wait()
+    return await create_flow(*args, **kwargs)
+
+  monkeypatch.setattr(flows, "async_create_flow", delay_creation)
+  try:
+    await coordinator.async_refresh()
+    await asyncio.wait_for(starting.wait(), 3)
+    await coordinator.async_refresh()
+  finally:
+    resume.set()
+  await hass.async_block_till_done()
+
+  assert auth_flows(hass, entry) == []
+  assert ir.async_get(hass).async_get_issue("homeassistant", f"config_entry_reauth_{DOMAIN}_{entry.entry_id}") is None
+
+
+@pytest.mark.asyncio
+async def test_recovery_does_not_interrupt_credentials_submitted_to_a_runtime_prompt(hass, monkeypatch):
+  entry, coordinator = await setup_account_reauth(hass, monkeypatch)
+  started = asyncio.Event()
+  resume = asyncio.Event()
+
+  async def validate(account_id, key):
+    started.set()
+    await resume.wait()
+    return "invalid_auth"
+
+  monkeypatch.setattr(config_flow, "async_validate_account_credentials", validate)
+  await coordinator.async_refresh()
+  await hass.async_block_till_done()
+  flow, = auth_flows(hass, entry)
+  user_step = asyncio.create_task(hass.config_entries.flow.async_configure(flow["flow_id"], {CONFIG_MAIN_API_KEY: "replacement"}))
+  try:
+    await asyncio.wait_for(started.wait(), 3)
+    await coordinator.async_refresh()
+    assert auth_flows(hass, entry)[0]["flow_id"] == flow["flow_id"]
+  finally:
+    resume.set()
+    result = await user_step
+
+  assert result["errors"][CONFIG_MAIN_API_KEY] == "invalid_auth"
 
 
 @pytest.mark.asyncio

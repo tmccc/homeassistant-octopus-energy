@@ -127,17 +127,19 @@ class OctopusEnergyCostTrackerWeekSensor(RestoreSensor, BaseCostTracker):
     await super().async_added_to_hass()
     state = await self.async_get_last_state()
     last_sensor_state = await self.async_get_last_sensor_data()
-    
+    schedule_changed = False
+
     if state is not None and last_sensor_state is not None and self._state is None:
       self._state = None if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) else last_sensor_state.native_value
       self._attributes = dict_to_typed_dict(state.attributes)
       self._last_reset = self._attributes.pop("last_reset", None)
+      schedule_changed = self._attributes.get(CONFIG_COST_TRACKER_WEEKDAY_RESET, 0) != self._config.get(CONFIG_COST_TRACKER_WEEKDAY_RESET, 0)
       # Make sure our attributes don't override any changed settings
       self._attributes.update(self._config)
     
       _LOGGER.debug(f'Restored {self.unique_id} state: {self._state}')
 
-    self._reset_if_new_week(now())
+    self._reset_if_new_week(now(), schedule_changed=schedule_changed)
     self.async_on_remove(async_track_time_change(self.hass, self._async_reset_at_midnight, hour=0, minute=0, second=0))
 
     registry = er.async_get(self.hass)
@@ -172,23 +174,16 @@ class OctopusEnergyCostTrackerWeekSensor(RestoreSensor, BaseCostTracker):
     current = now()
     reset = self._reset_if_new_week(current)
 
-    new_state = event.data["new_state"]
-    if new_state is None or new_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
-      if reset:
-        self.async_write_ha_state()
-      return
-    
-    _LOGGER.debug(f"Source entity updated for '{self.entity_id}'; Event: {event.data}")
+    daily_update = self._daily_cost_update(current, event)
+    if daily_update is not None:
+      self._recalculate_cost(*daily_update)
+    elif reset:
+      self.async_write_ha_state()
 
-    self._recalculate_cost(current, float(new_state.state), float(new_state.attributes["total_consumption"]))
-  
   @callback
   async def async_reset_cost_tracker(self):
-    """Resets the sensor"""
-    self._state = 0
-    self._attributes["total_consumption"] = 0
-    self._attributes["accumulated_data"] = []
-
+    """Resets the sensor."""
+    self._clear_period("accumulated_data")
     self.async_write_ha_state()
 
   @callback
@@ -220,21 +215,11 @@ class OctopusEnergyCostTrackerWeekSensor(RestoreSensor, BaseCostTracker):
 
     self.async_write_ha_state()
 
-  def _reset_if_new_week(self, current: datetime):
+  def _reset_if_new_week(self, current: datetime, *, schedule_changed=False):
     start_of_day = as_local(current).replace(hour=0, minute=0, second=0, microsecond=0)
     target_weekday = self._config.get(CONFIG_COST_TRACKER_WEEKDAY_RESET, 0)
     period_start = start_of_day - timedelta(days=(start_of_day.weekday() - target_weekday) % 7)
-    last_reset = self._last_reset
-    if last_reset is None and self._attributes.get("accumulated_data"):
-      last_reset = self._attributes["accumulated_data"][0]["start"]
-    if last_reset is not None and last_reset < period_start:
-      self._state = 0
-      self._attributes["total_consumption"] = 0
-      self._attributes["accumulated_data"] = []
-    elif self._last_reset is not None:
-      return False
-    self._last_reset = period_start
-    return True
+    return self._start_period(current, period_start, "accumulated_data", schedule_changed=schedule_changed)
 
   @callback
   def _async_reset_at_midnight(self, current: datetime):
