@@ -2,7 +2,7 @@
   "domain": "octopus_energy",
   "name": "Octopus Energy",
   "codeowners": [
-    "@bottlecapdave"
+    "@tmccc"
   ],
   "config_flow": true,
   "dependencies": [
@@ -12,7 +12,7 @@
   "documentation": "https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy",
   "homekit": {},
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy/issues",
+  "issue_tracker": "https://github.com/tmccc/homeassistant-octopus-energy/issues",
   "requirements": [
     "pydantic"
   ],

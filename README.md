@@ -1,5 +1,7 @@
 # Home Assistant Octopus Energy
 
+> This is an independently maintained fork of [BottlecapDave’s Home Assistant Octopus Energy](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy), based on v19.3.0. It uses the same `octopus_energy` domain so existing account entries, entities and history can carry over. Marketplace allows only one repository to manage that domain at a time. Report fork issues in [this repository](https://github.com/tmccc/homeassistant-octopus-energy/issues).
+
 ![installation_badge](https://img.shields.io/badge/dynamic/json?color=41BDF5&logo=home-assistant&label=integration%20usage&suffix=%20installs&cacheSeconds=15600&url=https://analytics.home-assistant.io/custom_integrations.json&query=$.octopus_energy.total) [![](https://img.shields.io/static/v1?label=Sponsor&message=%E2%9D%A4&logo=GitHub&color=%23fe8e86)](https://github.com/sponsors/bottlecapdave)
 - [Home Assistant Octopus Energy](#home-assistant-octopus-energy)
   - [Features](#features)
