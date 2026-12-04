@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from custom_components.octopus_energy.api_client import AuthenticationException, RequestException
+from custom_components.octopus_energy.api_client import PermissionException, RequestException
 from custom_components.octopus_energy.api_client.customer_account import (
   CUSTOMER_BILLING_QUERY,
   ELECTRICITY_METER_STATUS_QUERY,
@@ -226,7 +226,7 @@ async def test_meter_preferences_returns_recorded_consent_without_sending_a_muta
 async def test_provider_errors_instead_of_missing_reading_or_balance_are_reported():
   denied = {"message": "Unauthorised", "extensions": {"errorCode": "KT-CT-1111"}}
   billing = api_client({"data": {"account": None}, "errors": [denied]})
-  with pytest.raises(AuthenticationException, match="Unauthorised"):
+  with pytest.raises(PermissionException, match="Unauthorised"):
     await async_get_customer_billing(billing, "A-SAMPLE")
   missing = api_client({"data": {"account": None}})
   with pytest.raises(RequestException, match="Failed to read Octopus customer account"):

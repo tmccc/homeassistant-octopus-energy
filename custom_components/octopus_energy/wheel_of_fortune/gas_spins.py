@@ -1,9 +1,5 @@
 import logging
 
-from homeassistant.const import (
-    STATE_UNAVAILABLE,
-    STATE_UNKNOWN,
-)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import generate_entity_id
 from homeassistant.util.dt import (utcnow)
@@ -18,7 +14,7 @@ from homeassistant.components.sensor import (
 from ..const import DATA_WHEEL_OF_FORTUNE_SPINS_FORCE_UPDATE, DOMAIN
 from ..coordinators.wheel_of_fortune import WheelOfFortuneSpinsCoordinatorResult
 from ..api_client import OctopusEnergyApiClient
-from ..utils.attributes import dict_to_typed_dict
+from ..utils.attributes import dict_to_typed_dict, restore_integer_state
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,7 +60,7 @@ class OctopusEnergyWheelOfFortuneGasSpins(CoordinatorEntity, RestoreSensor):
     return SensorStateClass.TOTAL
 
   @property
-  def state(self):
+  def native_value(self):
     return self._state
   
   @callback
@@ -81,10 +77,9 @@ class OctopusEnergyWheelOfFortuneGasSpins(CoordinatorEntity, RestoreSensor):
     # If not None, we got an initial value.
     await super().async_added_to_hass()
     state = await self.async_get_last_state()
-    last_sensor_state = await self.async_get_last_sensor_data()
-    
-    if state is not None and last_sensor_state is not None and self._state is None:
-      self._state = None if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) else last_sensor_state.native_value
+
+    if state is not None and self._state is None:
+      self._state = restore_integer_state(state.state)
       self._attributes = dict_to_typed_dict(state.attributes)
     
       _LOGGER.debug(f'Restored OctopusEnergyWheelOfFortuneGasSpins state: {self._state}')

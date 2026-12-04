@@ -2,12 +2,13 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
-import voluptuous as vol
 
 from homeassistant.auth import auth_manager_from_config
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 from homeassistant.core import Context, HomeAssistant, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
+from homeassistant.helpers import device_registry as dr
+import voluptuous as vol
 
 from custom_components.octopus_energy import async_setup
 from custom_components.octopus_energy.api_client import TimeoutException
@@ -18,6 +19,9 @@ from custom_components.octopus_energy.const import DATA_CLIENT, DOMAIN
 async def registration(tmp_path):
   client = Mock(async_get_electricity_meter_readings=AsyncMock(return_value=[]))
   hass = HomeAssistant(str(tmp_path))
+  if hasattr(dr, "async_setup"):
+    dr.async_setup(hass)
+  await dr.async_load(hass)
   hass.auth = await auth_manager_from_config(hass, [], [])
   hass.data[DOMAIN] = {"A-TEST": {DATA_CLIENT: client}}
   assert await async_setup(hass, {})

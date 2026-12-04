@@ -88,7 +88,8 @@ class OctopusEnergyHeatPumpLifetimeEnergyInput(CoordinatorEntity, BaseOctopusEne
         and result.data.heatPumpLifetimePerformance is not None):
       _LOGGER.debug(f"Updating OctopusEnergyHeatPumpLifetimeEnergyInput for '{self._heat_pump_id}'")
 
-      self._state = float(result.data.heatPumpLifetimePerformance.energyInput.value)
+      value = result.data.heatPumpLifetimePerformance.energyInput.value
+      self._state = float(value) if value is not None else None
       self._attributes["read_at"] = datetime.fromisoformat(result.data.heatPumpLifetimePerformance.readAt)
       self._last_updated = current
 

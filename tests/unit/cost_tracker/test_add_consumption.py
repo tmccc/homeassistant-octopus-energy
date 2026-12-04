@@ -216,7 +216,7 @@ async def test_when_state_class_total_increasing_and_new_value_less_than_old_val
   current = datetime.strptime("2022-02-28T10:15:00+00:00", "%Y-%m-%dT%H:%M:%S%z")
   tracked_consumption_data = []
   untracked_consumption_data = []
-  new_value = 1.35
+  new_value = 1.4
   old_value = 1.5
   expected_value = new_value - old_value
   new_last_reset = datetime.strptime("2022-02-28T00:00:00+00:00", "%Y-%m-%dT%H:%M:%S%z")

@@ -1,8 +1,11 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from ..api_client.scratchcard import OctoplusScratchcardResponse
 from ..api_client.octoplus_session import BaseOctoplusSession
 from ..api_client.saving_sessions import SavingSession
+
+_OCTOPLUS_TIMEZONE = ZoneInfo("Europe/London")
 
 def combine_events(sorted_events: list[BaseOctoplusSession]) -> list[BaseOctoplusSession]:
   if not sorted_events:
@@ -62,10 +65,11 @@ class OctoplusSessionConsumptionDate:
     self.end = end
 
 def is_new_octoplus_session_date_valid(saving_session_start: datetime, previous_octoplus_sessions: list[SavingSession]):
-  start_of_day = saving_session_start.replace(hour=0, minute=0, second=0, microsecond=0)
-  end_of_day = start_of_day + timedelta(days=1)
+  local_midnight = saving_session_start.astimezone(_OCTOPLUS_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+  start_of_day = local_midnight.astimezone(timezone.utc)
+  end_of_day = (local_midnight + timedelta(days=1)).astimezone(timezone.utc)
   for saving_session in previous_octoplus_sessions:
-    if saving_session.start >= start_of_day and saving_session.start <= end_of_day:
+    if start_of_day <= saving_session.start.astimezone(timezone.utc) < end_of_day:
       return False
   
   return True
@@ -82,7 +86,7 @@ def get_filtered_consumptions(consumptions: list, target_consumption_dates: list
   return filtered_consumptions
 
 def get_target_consumption_days(saving_session: datetime):
-  saving_session_day = saving_session.weekday()
+  saving_session_day = saving_session.astimezone(_OCTOPLUS_TIMEZONE).weekday()
   if (saving_session_day >= 5):
     return 4
   
@@ -95,7 +99,8 @@ def get_octoplus_session_weekend_dates(start: datetime, target_consumption_dates
   while len(dates) < target_consumption_dates:
     new_start = new_start - timedelta(days=1)
     if (is_new_octoplus_session_date_valid(new_start, previous_octoplus_sessions) and new_start.weekday() >= 5):
-      dates.append(OctoplusSessionConsumptionDate(new_start, new_start + hours))
+      start_utc = new_start.astimezone(timezone.utc)
+      dates.append(OctoplusSessionConsumptionDate(start_utc, start_utc + hours))
   
   return dates
 
@@ -106,18 +111,18 @@ def get_octoplus_session_weekday_dates(start: datetime, target_consumption_dates
   while len(dates) < target_consumption_dates:
     new_start = new_start - timedelta(days=1)
     if (is_new_octoplus_session_date_valid(new_start, previous_octoplus_sessions) and new_start.weekday() < 5):
-      dates.append(OctoplusSessionConsumptionDate(new_start, new_start + hours))
+      start_utc = new_start.astimezone(timezone.utc)
+      dates.append(OctoplusSessionConsumptionDate(start_utc, start_utc + hours))
 
   return dates
 
 def get_octoplus_session_consumption_dates(saving_session: BaseOctoplusSession, previous_saving_sessions: list[BaseOctoplusSession]) -> list[OctoplusSessionConsumptionDate]:
-  hours = saving_session.end - saving_session.start
-  target_consumption_dates = get_target_consumption_days(saving_session.start)
-  saving_session_day = saving_session.start.weekday()
-  if (saving_session_day >= 5):
-    return get_octoplus_session_weekend_dates(saving_session.start, target_consumption_dates, hours, previous_saving_sessions)
-  else:
-    return get_octoplus_session_weekday_dates(saving_session.start, target_consumption_dates, hours, previous_saving_sessions)
+  local_start = saving_session.start.astimezone(_OCTOPLUS_TIMEZONE)
+  duration = saving_session.end.astimezone(timezone.utc) - saving_session.start.astimezone(timezone.utc)
+  target_consumption_dates = get_target_consumption_days(local_start)
+  if local_start.weekday() >= 5:
+    return get_octoplus_session_weekend_dates(local_start, target_consumption_dates, duration, previous_saving_sessions)
+  return get_octoplus_session_weekday_dates(local_start, target_consumption_dates, duration, previous_saving_sessions)
 
 class OctoplusSessionBaseline:
   start: datetime

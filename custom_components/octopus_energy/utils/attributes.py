@@ -6,6 +6,13 @@ from homeassistant.util.dt import (as_local)
 attribute_keys_to_skip = ['mpan', 'mprn']
 default_keys_to_ignore = ['last_evaluated', 'data_last_retrieved', 'total_cost_without_standing_charge', 'state_class', 'device_class']
 
+def restore_integer_state(state: str) -> int | None:
+  """Restore a numeric counter even if its legacy sensor data had no native value."""
+  try:
+    return int(state)
+  except ValueError:
+    return None
+
 def dict_to_typed_dict(data: dict, keys_to_ignore = []):
   if data is not None:
 

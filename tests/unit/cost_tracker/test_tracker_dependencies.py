@@ -137,6 +137,7 @@ async def test_accumulator_resolves_current_entity_id_from_unique_id(sensor_clas
     patch(f"{module_name}.generate_entity_id", return_value="sensor.accumulator"),
     patch(f"{module_name}.er.async_get", return_value=registry),
     patch.object(RestoreSensor, "async_added_to_hass", new=AsyncMock()),
+    patch(f"{module_name}.async_track_time_change", return_value=Mock()),
     patch(f"{module_name}.async_track_state_change_event", return_value=Mock()) as track_state,
     patch(
       f"{module_name}.async_track_entity_registry_updated_event",

@@ -6,6 +6,7 @@ from homeassistant.helpers import entity_platform
 import homeassistant.helpers.config_validation as cv
 
 from .utils.debug_overrides import async_get_account_debug_override
+from .utils.entity_services import async_entity_method
 from .intelligent.smart_charge import OctopusEnergyIntelligentSmartCharge
 from .intelligent.bump_charge import OctopusEnergyIntelligentBumpCharge
 from .intelligent import get_intelligent_features
@@ -71,7 +72,7 @@ async def async_setup_intelligent_sensors(hass, config, async_add_entities):
           extra=vol.ALLOW_EXTRA,
         ),
       ),
-      "async_set_charging_duration_capped"
+      async_entity_method("async_set_charging_duration_capped")
     )
 
   async_add_entities(entities)

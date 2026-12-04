@@ -120,13 +120,14 @@ However, there is also an internal API for setting the display which is not curr
     This custom API can only be configured with the default Home Pro setup. If you set up Home Assistant on your Home Pro device, then it won't be possible to expose this custom API.
 
 1. Follow [the instructions](https://github.com/OctopusSmartEnergy/Home-Pro-SDK-Public/blob/main/Home.md#sdk) to connect to your Octopus Home Pro via SSH
-2. Run the command `wget -O setup_ha.sh https://raw.githubusercontent.com/BottlecapDave/HomeAssistant-OctopusEnergy/main/home_pro_server/setup.sh` to download the installation script
-3. Run the command `chmod +x setup_ha.sh` to make the script executable
-4. Run the command `./setup_ha.sh` to run the installation script
+2. Download the source archive for your integration release and copy its `home_pro_server` directory to the Home Pro.
+3. In the copied directory, run `bash setup.sh /root/bottlecapdave_homeassistant_octopus_energy`. The installer uses only the files from that release.
+4. Set `SERVER_BIND_HOST` to the Home Pro's local network address so Home Assistant can connect. Keep port 8000 on your local network. The relay defaults to loopback when the address is omitted.
 5. Edit `startup.sh` and add the following **before** the line `# Start the ssh server`
 
 ```
-export SERVER_AUTH_TOKEN=thisisasecrettoken # Replace with your own unique string. This can be anything you wish. 
+export SERVER_AUTH_TOKEN=thisisasecrettoken # Replace with a unique token you generate.
+export SERVER_BIND_HOST=192.168.1.2 # Replace with your Home Pro's local address.
 (cd /root/bottlecapdave_homeassistant_octopus_energy && ./start_server.sh)
 ```
 
@@ -139,7 +140,8 @@ At the time of writing, your `startup.sh` should now look _something_ like the f
 # we're passing on API host info
 env | grep _ >> /etc/environment
 
-export SERVER_AUTH_TOKEN=thisisasecrettoken # Replace with your own unique string. This can be anything you wish.
+export SERVER_AUTH_TOKEN=thisisasecrettoken # Replace with a unique token you generate.
+export SERVER_BIND_HOST=192.168.1.2 # Replace with your Home Pro's local address.
 (cd /root/bottlecapdave_homeassistant_octopus_energy && ./start_server.sh)
 
 # Start the ssh server

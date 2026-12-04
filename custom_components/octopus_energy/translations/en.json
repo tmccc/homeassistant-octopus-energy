@@ -2,6 +2,19 @@
   "title": "Octopus Energy",
   "config": {
     "step": {
+      "choice": {
+        "title": "Add Octopus Energy configuration",
+        "menu_options": {
+          "account": "Additional account",
+          "cost_tracker_account": "Cost tracker",
+          "tariff_comparison_account": "Tariff comparison"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect Octopus Energy",
+        "description": "Enter a valid API key for {name}. Find it at {octopus_energy_api_access_url}.",
+        "data": {"api_key": "Octopus API key"}
+      },
       "account": {
         "title": "Octopus Energy Account",
         "description": "Setup your basic account information. Full documentation can be found at {setup_account_docs_url}",
@@ -196,6 +209,7 @@
       }
     },
     "error": {
+      "api_key_not_set": "Enter an Octopus API key",
       "server_error": "Failed to connect to OE servers. Please try again later",
       "account_not_found": "Invalid API key or account id specified",
       "value_greater_than_zero": "Value must be greater or equal to 1",
@@ -211,6 +225,9 @@
       "home_pro_not_responding": "Connected to Home Pro device, but responding with unsuccessful status. This implies the Home Pro failed to connect to your meter."
     },
     "abort": {
+      "unexpected_discovery": "This discovered configuration is unsupported.",
+      "unexpected_entry": "This configuration could not be recognised.",
+      "reauth_successful": "The Octopus account has been reconnected.",
       "not_supported": "Configuration for target rates is not supported at the moment.",
       "reconfigure_not_supported": "Reconfiguration is not supported.",
       "account_not_found": "Account information is not found",
@@ -242,6 +259,10 @@
     }
   },
   "issues": {
+    "missing_parent_account": {
+      "title": "Octopus account missing for {entry_title}",
+      "description": "Add the original Octopus account again to resume this configuration, or remove the configuration if you no longer need it."
+    },
     "account_not_found": {
       "title": "Account \"{account_id}\" not found",
       "description": "The integration failed to retrieve the information associated with your configured account. Please check your account exists and that your API key is valid. Click \"Learn More\" to find out how to fix this."

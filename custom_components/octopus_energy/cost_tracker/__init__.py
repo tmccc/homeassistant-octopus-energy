@@ -4,6 +4,7 @@ import logging
 from homeassistant.components.sensor import (
   SensorStateClass,
 )
+from homeassistant.util.dt import as_local, as_utc
 
 from ..utils.datetime import round_down_to_nearest_half_hour
 from ..utils.conversions import pence_to_pounds_pence, round_pounds, pence_to_pounds_pence_accurate, consumption_cost_in_pence
@@ -21,7 +22,7 @@ class CostTrackerResult:
 def __add_consumption(consumption_data: list, target_start: datetime, target_end: datetime, value: float):
   consumption_added = False
   for consumption in consumption_data:
-    if (consumption["start"] == target_start and consumption["end"] == target_end):
+    if as_utc(consumption["start"]) == target_start and as_utc(consumption["end"]) == target_end:
       consumption_added = True
       consumption["consumption"] += value
       break
@@ -51,7 +52,7 @@ def add_consumption(current: datetime,
 
   # Some total increasing sensors are misbehaving and sometimes drop slightly (https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy/issues/901),
   # so we'll have a threshold based on https://github.com/home-assistant/core/issues/57551#issuecomment-942130660
-  mean = new_value + (old_value if old_value is not None else 0) / 2
+  mean = (new_value + (old_value if old_value is not None else 0)) / 2
   if mean == 0:
     return
   
@@ -70,20 +71,18 @@ def add_consumption(current: datetime,
     # Can't calculate accurately without an old value
     return
 
-  start_of_day = current.replace(hour=0, minute=0, second=0, microsecond=0)
-  target_start = round_down_to_nearest_half_hour(current)
+  today = as_local(current).date()
+  target_start = round_down_to_nearest_half_hour(as_utc(current))
   target_end = target_start + timedelta(minutes=30)
 
   new_tracked_consumption_data = tracked_consumption_data.copy()
   new_untracked_consumption_data = untracked_consumption_data.copy()
   
   # If we've gone into a new day, then reset the consumption result, unless manual reset is enabled
-  if (is_manual_reset_enabled == False and
-      ((new_tracked_consumption_data is not None and len(new_tracked_consumption_data) > 0 and
-       (new_tracked_consumption_data[0]["start"].year != start_of_day.year or new_tracked_consumption_data[0]["start"].month != start_of_day.month or new_tracked_consumption_data[0]["start"].day != start_of_day.day)) or
-      
-       (new_untracked_consumption_data is not None and len(new_untracked_consumption_data) > 0 and
-       (new_untracked_consumption_data[0]["start"].year != start_of_day.year or new_untracked_consumption_data[0]["start"].month != start_of_day.month or new_untracked_consumption_data[0]["start"].day != start_of_day.day)))):
+  if not is_manual_reset_enabled and any(
+    intervals and as_local(intervals[0]["start"]).date() != today
+    for intervals in (new_tracked_consumption_data, new_untracked_consumption_data)
+  ):
     new_tracked_consumption_data = []
     new_untracked_consumption_data = []
 
@@ -105,7 +104,7 @@ class AccumulativeCostTrackerResult:
     self.total_cost = total_cost
 
 def accumulate_cost(current: datetime, accumulative_data: list, new_cost: float, new_consumption: float) -> AccumulativeCostTrackerResult:
-  start_of_day = current.replace(hour=0, minute=0, second=0, microsecond=0)
+  start_of_day = as_local(current).replace(hour=0, minute=0, second=0, microsecond=0)
   
   if accumulative_data is None:
     accumulative_data = []
@@ -117,7 +116,7 @@ def accumulate_cost(current: datetime, accumulative_data: list, new_cost: float,
   for item in accumulative_data:
     new_item = item.copy()
     
-    if "start" in new_item and new_item["start"] == start_of_day:
+    if "start" in new_item and as_local(new_item["start"]).date() == start_of_day.date():
       new_item["cost"] = new_cost
       new_item["consumption"] = new_consumption
       is_day_added = True
@@ -164,7 +163,9 @@ def calculate_consumption_and_cost(
     sorted_consumption_data = __sort_consumption(consumption_data)
 
     # Only calculate our consumption if our data has changed
-    if (last_reset is None or last_reset < sorted_consumption_data[0]["start"]):
+    if last_reset is None or (
+      sorted_consumption_data and as_utc(last_reset) < as_utc(sorted_consumption_data[0]["start"])
+    ):
 
       charges = []
       total_cost = 0
@@ -172,11 +173,11 @@ def calculate_consumption_and_cost(
 
       for consumption in sorted_consumption_data:
         consumption_value = consumption["consumption"]
-        consumption_from = consumption["start"]
-        consumption_to = consumption["end"]
+        consumption_from = as_utc(consumption["start"])
+        consumption_to = as_utc(consumption["end"])
 
         try:
-          rate = next(r for r in rate_data if r["start"] == consumption_from and r["end"] == consumption_to)
+          rate = next(r for r in rate_data if as_utc(r["start"]) == consumption_from and as_utc(r["end"]) == consumption_to)
         except StopIteration:
           raise Exception(f"Failed to find rate for consumption between {consumption_from} and {consumption_to}")
 
@@ -219,6 +220,6 @@ def calculate_consumption_and_cost(
 
       return result
     else:
-      _LOGGER.debug(f'Skipping consumption and cost calculation as last reset has not changed - last_reset: {last_reset}; consumption start: {sorted_consumption_data[0]["start"]}')
+      _LOGGER.debug("Skipping consumption and cost calculation because no new intervals follow the last reset (%s)", last_reset)
   else:
     _LOGGER.debug(f'Skipping consumption and cost calculation due to lack of data; consumption: {len(consumption_data) if consumption_data is not None else 0}; rates: {len(rate_data) if rate_data is not None else 0}; standing_charge: {standing_charge}')

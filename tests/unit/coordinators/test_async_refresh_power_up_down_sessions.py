@@ -1,4 +1,4 @@
-from custom_components.octopus_energy.api_client.free_electricity_sessions import FreeElectricitySessionsResponse
+from custom_components.octopus_energy.api_client.free_electricity_sessions import FreeElectricitySession, FreeElectricitySessionsResponse
 import pytest
 import mock
 from datetime import datetime, timedelta
@@ -9,6 +9,57 @@ from custom_components.octopus_energy.api_client.saving_sessions import SavingSe
 from custom_components.octopus_energy.const import EVENT_ALL_FREE_ELECTRICITY_SESSIONS, EVENT_ALL_POWER_UP_SESSIONS, EVENT_ALL_SAVING_SESSIONS, EVENT_NEW_SAVING_SESSION, EVENT_ALL_POWER_DOWN_SESSIONS, EVENT_NEW_POWER_DOWN_SESSION, REFRESH_RATE_IN_MINUTES_OCTOPLUS_POWER_DOWN
 
 region = "1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("feed_error", [None, ValueError("Invalid feed data")])
+async def test_optional_free_electricity_feed_does_not_block_octoplus_or_repeat_events(feed_error):
+  current = datetime.fromisoformat("2026-12-04T12:00:00+00:00")
+  saving = SavingSession("1", "SAVE", current + timedelta(hours=1), current + timedelta(hours=2), 1)
+  client = mock.Mock(
+    async_get_saving_sessions=mock.AsyncMock(return_value=SavingSessionsResponse([saving], [], [], [], region, 0)),
+    async_get_free_electricity_sessions=mock.AsyncMock(return_value=None, side_effect=feed_error),
+  )
+  fire_event = mock.Mock()
+  result = None
+  for minutes in range(3):
+    result = await async_refresh_power_up_down_sessions(current + timedelta(minutes=minutes), client, "ABC123", result, fire_event)
+
+  assert result.available_power_down_events == [saving]
+  assert not result.joined_power_up_events
+  assert sum(call.args[0] == EVENT_NEW_SAVING_SESSION for call in fire_event.call_args_list) == 1
+  client.async_get_saving_sessions.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_forced_refresh_uses_cached_sessions_and_keeps_them_on_error():
+  current = datetime.fromisoformat("2026-12-04T12:00:00+00:00")
+  saving = SavingSession("1", "SAVE", current + timedelta(hours=1), current + timedelta(hours=2), 1)
+  free = FreeElectricitySession("2", "FREE", current + timedelta(hours=2), current + timedelta(hours=3))
+  client = mock.Mock(
+    async_get_saving_sessions=mock.AsyncMock(side_effect=[
+      SavingSessionsResponse([saving], [], [], [], region, 0),
+      SavingSessionsResponse([saving], [], [], [], region, 0),
+      RequestException("Octopus unavailable", []),
+    ]),
+    async_get_free_electricity_sessions=mock.AsyncMock(side_effect=[FreeElectricitySessionsResponse([free]), None]),
+  )
+  fire_event = mock.Mock()
+  result = await async_refresh_power_up_down_sessions(current, client, "ABC123", None, fire_event)
+  fire_event.reset_mock()
+  result = await async_refresh_power_up_down_sessions(current, client, "ABC123", result, fire_event, force=True)
+
+  assert result.available_power_down_events == [saving]
+  assert result.joined_power_up_events == [free]
+  assert all(call.args[0] != EVENT_NEW_SAVING_SESSION for call in fire_event.call_args_list)
+  fire_event.reset_mock()
+  result = await async_refresh_power_up_down_sessions(current, client, "ABC123", result, fire_event, force=True)
+
+  assert result.available_power_down_events == [saving]
+  assert result.joined_power_up_events == [free]
+  assert isinstance(result.last_error, RequestException)
+  fire_event.assert_not_called()
+
 
 def assert_raised_new_power_down_event(
   raised_event: dict,

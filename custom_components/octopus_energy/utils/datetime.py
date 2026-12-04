@@ -1,5 +1,13 @@
 import datetime
 
+from homeassistant.util.dt import as_local, as_utc
+
+
+def local_day_bounds(current: datetime.datetime) -> tuple[datetime.datetime, datetime.datetime]:
+  """Return the UTC boundaries of the local calendar day containing the given time."""
+  midnight = as_local(current).replace(hour=0, minute=0, second=0, microsecond=0)
+  return as_utc(midnight), as_utc(midnight + datetime.timedelta(days=1))
+
 
 def round_down_to_nearest_half_hour(dt: datetime) -> datetime:
   """Round down a datetime to the nearest half hour."""

@@ -55,6 +55,7 @@ class OctopusEnergyPreviousAccumulativeGasCostOverride(CoordinatorEntity, Octopu
     self._request_attempts = 1
     self._rates = None
     self._standing_charge = None
+    self._rate_period = None
 
     CoordinatorEntity.__init__(self, coordinator)
     OctopusEnergyGasSensor.__init__(self, hass, meter, point)
@@ -127,12 +128,7 @@ class OctopusEnergyPreviousAccumulativeGasCostOverride(CoordinatorEntity, Octopu
       target_tariff_code = self._config[CONFIG_TARIFF_COMPARISON_TARIFF_CODE]
 
       try:
-        if (self._rates is None or
-            self._standing_charge is None or
-            self._rates[0]["start"] != period_from or
-            self._rates[-1]["end"] != period_to or
-            self._standing_charge["start"] != period_from or
-            self._standing_charge["end"] != period_to):
+        if not self._rates or self._standing_charge is None or self._rate_period != (period_from, period_to):
 
           _LOGGER.debug(f"Retrieving rates and standing charge overrides for '{self._mprn}/{self._serial_number}' ({period_from} - {period_to})...")
           [rate_data, standing_charge] = await asyncio.gather(
@@ -142,6 +138,7 @@ class OctopusEnergyPreviousAccumulativeGasCostOverride(CoordinatorEntity, Octopu
 
           self._rates = rate_data
           self._standing_charge = standing_charge
+          self._rate_period = (period_from, period_to)
 
           _LOGGER.debug(f"Rates and standing charge overrides for '{self._mprn}/{self._serial_number}' ({period_from} - {period_to}) retrieved")
 
@@ -187,7 +184,7 @@ class OctopusEnergyPreviousAccumulativeGasCostOverride(CoordinatorEntity, Octopu
                                       "rates": private_rates_to_public_rates(self._rates) 
                                     }))
 
-          self._attempts_to_retrieve = 1
+          self._request_attempts = 1
           self._last_retrieved = current
           self._next_refresh = calculate_next_refresh(current, self._request_attempts, REFRESH_RATE_IN_MINUTES_PREVIOUS_CONSUMPTION)
         else:

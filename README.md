@@ -41,14 +41,14 @@ There are multiple ways of installing the integration. Once you've installed the
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=for-the-badge)](https://github.com/hacs/integration)
 
-This integration can be installed directly via HACS. To install:
+This fork can be installed as a custom repository in HACS or Home Assistant Marketplace.
 
-* [Add the repository](https://my.home-assistant.io/redirect/hacs_repository/?owner=BottlecapDave&repository=homeassistant-octopusenergy&category=integration) to your HACS installation
+* [Add the fork repository](https://my.home-assistant.io/redirect/hacs_repository/?owner=tmccc&repository=homeassistant-octopus-energy&category=integration) to your HACS installation
 * Click `Download`
 
 ### Manual
 
-You should take the latest [published release](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy/releases). The current state of `develop` will be in flux and therefore possibly subject to change.
+Use the latest [published release of the fork](https://github.com/tmccc/homeassistant-octopus-energy/releases). Each release increments its numerical version so Marketplace and HACS can detect it.
 
 To install, place the contents of `custom_components` into the `<config directory>/custom_components` folder of your Home Assistant installation. Once installed, don't forget to restart your home assistant instance for the integration to be picked up.
 
@@ -58,11 +58,11 @@ Please follow the [setup guide](https://bottlecapdave.github.io/HomeAssistant-Oc
 
 ## Docs
 
-To get full use of the integration, please visit the [docs](https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/).
+See the [fork's action reference](./_docs/services.md) and [integration documentation](./_docs/index.md).
 
 ## FAQ
 
-Before raising anything, please read through the [faq](https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/faq). If you have questions, then you can raise a [discussion](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy/discussions). If you have found a bug or have a feature request please [raise it](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy/issues) using the appropriate report template.
+Check the [FAQ](./_docs/faq.md). Report bugs and feature requests for the fork through [its issue templates](https://github.com/tmccc/homeassistant-octopus-energy/issues/new/choose).
 
 ## Sponsorship
 

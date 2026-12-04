@@ -1,5 +1,5 @@
 site_name: Home Assistant Octopus Energy
-repo_url: https://github.com/bottlecapdave/homeassistant-octopusenergy
+repo_url: https://github.com/tmccc/homeassistant-octopus-energy
 docs_dir: _docs
 
 nav:

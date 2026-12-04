@@ -1,7 +1,7 @@
 import logging
 from datetime import datetime, timedelta
 
-from homeassistant.util.dt import (now, as_utc)
+from homeassistant.util.dt import now
 from homeassistant.helpers.update_coordinator import (
   DataUpdateCoordinator
 )
@@ -16,6 +16,7 @@ from ..const import (
 )
 
 from ..api_client import ApiException, OctopusEnergyApiClient
+from ..utils.datetime import local_day_bounds
 from . import BaseCoordinatorResult, get_gas_meter_tariff
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,8 +36,7 @@ async def async_refresh_gas_standing_charges_data(
     target_serial_number: str,
     existing_standing_charges_result: GasStandingChargeCoordinatorResult
   ):
-  period_from = as_utc(current.replace(hour=0, minute=0, second=0, microsecond=0))
-  period_to = period_from + timedelta(days=1)
+  period_from, period_to = local_day_bounds(current)
 
   if (account_info is not None):
     tariff = get_gas_meter_tariff(current, account_info, target_mprn, target_serial_number)
@@ -52,7 +52,9 @@ async def async_refresh_gas_standing_charges_data(
           existing_standing_charges_result.standing_charge is not None and
           existing_standing_charges_result.standing_charge["tariff_code"] == tariff.code and
           (existing_standing_charges_result.standing_charge["start"] is None or existing_standing_charges_result.standing_charge["start"] <= period_from) and
-          (existing_standing_charges_result.standing_charge["end"] is None or existing_standing_charges_result.standing_charge["end"] >= period_to)):
+          (existing_standing_charges_result.last_retrieved >= period_from
+             if existing_standing_charges_result.standing_charge["end"] is None
+             else existing_standing_charges_result.standing_charge["end"] >= period_to)):
         _LOGGER.info('Current standing charges cover the requested period, so using previously retrieved standing charges')
         new_standing_charge = existing_standing_charges_result.standing_charge
         last_retrieved = existing_standing_charges_result.last_retrieved
@@ -72,7 +74,7 @@ async def async_refresh_gas_standing_charges_data(
       
       result = None
       if (existing_standing_charges_result is not None):
-        result = GasStandingChargeCoordinatorResult(existing_standing_charges_result.last_evaluated, existing_standing_charges_result.request_attempts + 1, existing_standing_charges_result.standing_charge, last_retrieved, last_error=raised_exception)
+        result = GasStandingChargeCoordinatorResult(existing_standing_charges_result.last_evaluated, existing_standing_charges_result.request_attempts + 1, existing_standing_charges_result.standing_charge, existing_standing_charges_result.last_retrieved, last_error=raised_exception)
         
         if (result.request_attempts == 2):
           _LOGGER.warning(f"Failed to retrieve new gas standing charges for {target_mprn}/{target_serial_number} ({tariff.code}) - using cached standing charges. See diagnostics sensor for more information.")

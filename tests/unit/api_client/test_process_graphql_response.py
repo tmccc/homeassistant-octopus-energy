@@ -1,5 +1,5 @@
 import pytest
-from custom_components.octopus_energy.api_client import AuthenticationException, IntelligentBoostChargeException, RequestException, process_graphql_response
+from custom_components.octopus_energy.api_client import AuthenticationException, IntelligentBoostChargeException, PermissionException, RequestException, process_graphql_response
 
 expected_error_message = "This is a custom error"
 expected_error_message_2 = "This is another custom error"
@@ -27,7 +27,7 @@ def test_when_process_graphql_response_called_with_no_errors_provided_then_data_
   # Assert
   assert result == data
 
-@pytest.mark.parametrize("errorCode",["KT-CT-1139", "KT-CT-1111", "KT-CT-1143", "KT-CT-1134", "KT-CT-1135"])
+@pytest.mark.parametrize("errorCode",["KT-CT-1139", "KT-CT-1143", "KT-CT-1134", "KT-CT-1135"])
 def test_when_process_graphql_response_called_with_authentication_error_code_then_authentication_exception_thrown(errorCode: str):
   # Arrange
   data = {
@@ -58,6 +58,13 @@ def test_when_process_graphql_response_called_with_authentication_error_code_the
   except AuthenticationException as ex:
     assert ex.args[0] == f"Authentication failed - {expected_error_messages_string}. See logs for more details."
     assert_error(ex.errors)
+
+@pytest.mark.parametrize("code", ["KT-CT-1111", "KT-CT-4177"])
+def test_field_permission_error_is_not_an_authentication_failure(code):
+  data = {"data": {"account": None}, "errors": [{"message": "Unauthorized.", "extensions": {"errorCode": code}}]}
+  with pytest.raises(PermissionException, match="denied permission") as error:
+    process_graphql_response(data, "https://api.oegb-kraken.energy/v1/graphql/", "account", False, [])
+  assert not isinstance(error.value, AuthenticationException)
 
 def test_when_process_graphql_response_called_with_unknown_error_code_then_request_exception_thrown():
   # Arrange

@@ -11,7 +11,6 @@ from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import discovery_flow
 from homeassistant.const import (
-    EVENT_HOMEASSISTANT_STOP,
     UnitOfEnergy
 )
 from homeassistant.components.sensor import (
@@ -50,22 +49,13 @@ class DiscoveryManager:
         self._account_id = account_id
 
     async def async_setup(self):
-        @callback
         async def _async_refresh(_: datetime) -> None:
             await self._async_start_discovery()
 
-        cancel = async_track_time_interval(
+        await self._async_start_discovery()
+        return async_track_time_interval(
             self._hass, _async_refresh, datetime.timedelta(hours=DISCOVERY_REFRESH_IN_HOURS)
         )
-
-        @callback
-        def _on_homeassistant_stop(event) -> None:
-            """Cancel cleanup."""
-            cancel()
-
-        self._hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_homeassistant_stop)
-
-        await self._async_start_discovery()
 
     async def _async_start_discovery(self) -> None:
         """Start the discovery procedure."""
@@ -82,7 +72,7 @@ class DiscoveryManager:
             if item[1].disabled_by is not None:
                 continue
 
-            if item[1].device_class is not SensorDeviceClass.ENERGY:
+            if (item[1].device_class or item[1].original_device_class) != SensorDeviceClass.ENERGY:
                 continue
 
             if item[1].unit_of_measurement not in _TARGET_UNIT_OF_MEASUREMENTS:

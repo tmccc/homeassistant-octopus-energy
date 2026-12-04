@@ -1,8 +1,7 @@
-from datetime import (datetime, timedelta)
+from datetime import datetime, timedelta
 
-from homeassistant.util.dt import (as_local, as_utc)
-
-from ..utils.conversions import pence_to_pounds_pence_accurate
+from .conversions import pence_to_pounds_pence_accurate
+from .datetime import local_day_bounds
 
 def get_current_rate_information(rates, now: datetime):
   min_target = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -171,9 +170,7 @@ def get_min_max_average_rates(rates: list):
   }
 
 def get_unique_rates(current: datetime, rates: list):
-  # Need to use as local to ensure we get the correct from/to periods relative to our local time
-  today_start = as_utc(as_local(current).replace(hour=0, minute=0, second=0, microsecond=0))
-  today_end = today_start + timedelta(days=1)
+  today_start, today_end = local_day_bounds(current)
 
   rate_charges = []
   if rates is not None:

@@ -4,7 +4,7 @@ import logging
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity import generate_entity_id
-from homeassistant.util.dt import (now, parse_datetime, as_local)
+from homeassistant.util.dt import as_local, as_utc, now, parse_datetime
 
 from homeassistant.helpers.update_coordinator import (
   CoordinatorEntity
@@ -19,6 +19,7 @@ from homeassistant.helpers.event import (
   EventStateChangedData,
   async_track_state_change_event,
   async_track_entity_registry_updated_event,
+  async_track_time_change,
 )
 
 from homeassistant.const import (
@@ -70,7 +71,8 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
     self._peak_type = peak_type
     
     self._hass = hass
-    self.entity_id = generate_entity_id("sensor.{}", self.unique_id, hass=hass)
+    name = get_cost_tracker_unique_id(config[CONFIG_COST_TRACKER_NAME], peak_type)
+    self.entity_id = generate_entity_id("sensor.{}", name, hass=hass)
 
     BaseCostTracker.__init__(self, hass, config[CONFIG_COST_TRACKER_TARGET_ENTITY_ID])
 
@@ -86,7 +88,7 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
   def unique_id(self):
     """The id of the sensor."""
     return get_cost_tracker_unique_id(
-      self._config[CONFIG_COST_TRACKER_NAME],
+      self._config_entry.entry_id,
       self._peak_type,
     )
     
@@ -132,9 +134,6 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
   @property
   def last_reset(self):
     """Return the time when the sensor was last reset, if any."""
-    current: datetime = now()
-    self._reset_if_new_day(current)
-
     return self._last_reset
   
   async def async_added_to_hass(self):
@@ -147,10 +146,15 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
     if state is not None and last_sensor_state is not None and self._state is None:
       self._state = None if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) else last_sensor_state.native_value
       self._attributes = dict_to_typed_dict(state.attributes)
+      self._last_reset = self._attributes.pop("last_reset", None)
       # Make sure our attributes don't override any changed settings
       self._attributes.update(self._config)
     
       _LOGGER.debug(f'Restored {self.unique_id} state: {self._state}')
+
+    self._reset_if_new_day(now())
+    if not self._config.get(CONFIG_COST_TRACKER_MANUAL_RESET):
+      self.async_on_remove(async_track_time_change(self.hass, self._async_reset_at_midnight, hour=0, minute=0, second=0))
 
     self.async_on_remove(
         async_track_state_change_event(
@@ -259,10 +263,10 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
   @callback
   async def async_adjust_cost_tracker(self, datetime, consumption: float):
     """Adjusts the sensor"""
-    local_datetime = as_local(datetime)
+    target = as_utc(datetime)
     selected_datetime = None
     for data in self._attributes["tracked_charges"]:
-      if local_datetime >= data["start"] and local_datetime < data["end"]:
+      if as_utc(data["start"]) <= target < as_utc(data["end"]):
         selected_datetime = data["start"]
         data["consumption"] = consumption
 
@@ -333,20 +337,29 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
       self.async_write_ha_state()
 
   def _reset_if_new_day(self, current: datetime):
-    start_of_day = current.replace(hour=0, minute=0, second=0, microsecond=0)
-    if self._last_reset is None:
-      self._last_reset = start_of_day
-      return True
-    
-    if self._last_reset.date() != current.date() and (CONFIG_COST_TRACKER_MANUAL_RESET not in self._config or self._config[CONFIG_COST_TRACKER_MANUAL_RESET] == False):
+    start_of_day = as_local(current).replace(hour=0, minute=0, second=0, microsecond=0)
+    last_reset = self._last_reset
+    if last_reset is None:
+      first_intervals = [
+        intervals[0]["start"] for key in ("tracked_charges", "untracked_charges")
+        if (intervals := self._attributes.get(key))
+      ]
+      if first_intervals:
+        last_reset = as_local(min(first_intervals, key=as_utc)).replace(hour=0, minute=0, second=0, microsecond=0)
+    if last_reset is not None and last_reset < start_of_day and not self._config.get(CONFIG_COST_TRACKER_MANUAL_RESET):
       self._state = 0
       self._attributes["tracked_charges"] = []
       self._attributes["untracked_charges"] = []
       self._attributes["total_consumption"] = 0
       self._last_reset = start_of_day
-      
-      _LOGGER.debug(f"Cost tracker '{self.unique_id}' reset. self._last_reset: {self._last_reset.date()}; current: {current.date()}")
-
+      return True
+    if self._last_reset is None:
+      self._last_reset = last_reset or start_of_day
       return True
 
     return False
+
+  @callback
+  def _async_reset_at_midnight(self, current: datetime):
+    if self._reset_if_new_day(current):
+      self.async_write_ha_state()

@@ -61,8 +61,8 @@ def test_catalog_operations_leave_optional_account_number_in_the_callers_control
   field, = operation.selection_set.selections
 
   assert variables == arguments
-  assert [definition.variable.name.value for definition in operation.variable_definitions] == list(arguments)
-  assert [argument.name.value for argument in field.arguments] == list(arguments)
+  assert [definition.variable.name.value for definition in (operation.variable_definitions or ())] == list(arguments)
+  assert [argument.name.value for argument in (field.arguments or ())] == list(arguments)
 
 
 def test_required_account_number_uses_explicit_value_and_rejects_explicit_null():

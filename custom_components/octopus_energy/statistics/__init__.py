@@ -1,7 +1,9 @@
 import logging
-from datetime import (datetime, timedelta)
+from datetime import datetime, timedelta, timezone
+from itertools import groupby
 
 from homeassistant.core import HomeAssistant
+from homeassistant.util.dt import as_utc
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticData
 from homeassistant.components.recorder.statistics import (
@@ -15,106 +17,58 @@ from ..utils.conversions import consumption_cost_in_pence
 _LOGGER = logging.getLogger(__name__)
 
 def build_consumption_statistics(current: datetime, consumptions, rates, consumption_key: str, latest_total_sum: float, target_rate = None):
-  last_reset = consumptions[0]["start"].replace(minute=0, second=0, microsecond=0)
-  sums = {
-    "total": latest_total_sum,
-  }
-  states = {
-    "total": 0,
-  }
-  
-  total_statistics = []
+  return _build_hourly_statistics(consumptions, rates, consumption_key, latest_total_sum, target_rate, include_cost=False)
 
-  _LOGGER.debug(f'total_sum: {latest_total_sum}; target_rate: {target_rate}; last_reset: {last_reset};')
-
-  for index in range(len(consumptions)):
-    consumption = consumptions[index]
-    consumption_from = consumption["start"]
-    consumption_to = consumption["end"]
-    start = consumption["start"].replace(minute=0, second=0, microsecond=0)
-
-    try:
-      rate = next(r for r in rates if r["start"] == consumption_from and r["end"] == consumption_to)
-    except StopIteration:
-      raise Exception(f"Failed to find rate for consumption between {consumption_from} and {consumption_to}")
-    
-    if target_rate is None or target_rate == rate["value_inc_vat"]:
-      sums["total"] += consumption[consumption_key]
-      states["total"] += consumption[consumption_key]
-
-    _LOGGER.debug(f'index: {index}; start: {start}; sums: {sums}; states: {states}; added: {(index) % 2 == 1}')
-
-    if index % 2 == 1:
-      total_statistics.append(
-        StatisticData(
-            start=start,
-            last_reset=last_reset,
-            sum=sums["total"],
-            state=states["total"]
-        )
-      )
-
-  return total_statistics
 
 def build_cost_statistics(current: datetime, consumptions, rates, consumption_key: str, latest_total_sum: float, target_rate = None):
-  last_reset = consumptions[0]["start"].replace(minute=0, second=0, microsecond=0)
-  sums = {
-    "total": latest_total_sum
-  }
-  states = {
-    "total": 0
-  }
-  
-  total_statistics = []
+  return _build_hourly_statistics(consumptions, rates, consumption_key, latest_total_sum, target_rate, include_cost=True)
 
-  _LOGGER.debug(f'total_sum: {latest_total_sum}; target_rate: {target_rate}; last_reset: {last_reset};')
 
-  for index in range(len(consumptions)):
-    consumption = consumptions[index]
-    consumption_from = consumption["start"]
-    consumption_to = consumption["end"]
-    start = consumption["start"].replace(minute=0, second=0, microsecond=0)
+def _build_hourly_statistics(consumptions, rates, consumption_key, running_sum, target_rate, *, include_cost):
+  if not consumptions:
+    return []
 
-    try:
-      rate = next(r for r in rates if r["start"] == consumption_from and r["end"] == consumption_to)
-    except StopIteration:
-      raise Exception(f"Failed to find rate for consumption between {consumption_from} and {consumption_to}")
+  rate_by_interval = {}
+  for rate in rates:
+    rate_by_interval.setdefault((as_utc(rate["start"]), as_utc(rate["end"])), rate["value_inc_vat"])
 
-    if target_rate is None or target_rate == rate["value_inc_vat"]:
-      # Rounding each half hourly cost to the nearest penny before summing skews
-      # the total, so the conversion to pounds is done without rounding
-      cost_pounds = consumption_cost_in_pence(consumption[consumption_key], rate["value_inc_vat"]) / 100
-      sums["total"] += cost_pounds
-      states["total"] += cost_pounds
+  def hour_start(consumption):
+    return as_utc(consumption["start"]).replace(minute=0, second=0, microsecond=0)
 
-    _LOGGER.debug(f'index: {index}; start: {start}; sums: {sums}; states: {states}; added: {(index) % 2 == 1}')
+  sorted_consumptions = sorted(consumptions, key=lambda item: as_utc(item["start"]))
+  last_reset = hour_start(sorted_consumptions[0])
+  state = 0
+  statistics = []
+  for hour, intervals in groupby(sorted_consumptions, key=hour_start):
+    for consumption in intervals:
+      interval = (as_utc(consumption["start"]), as_utc(consumption["end"]))
+      if interval not in rate_by_interval:
+        raise Exception(f"Failed to find rate for consumption between {interval[0]} and {interval[1]}")
+      rate = rate_by_interval[interval]
+      if target_rate is None or target_rate == rate:
+        amount = consumption[consumption_key]
+        if include_cost:
+          # Keep the fractional penny until all intervals have been summed.
+          amount = consumption_cost_in_pence(amount, rate) / 100
+        running_sum += amount
+        state += amount
 
-    if index % 2 == 1:
-      total_statistics.append(
-        StatisticData(
-            start=start,
-            last_reset=last_reset,
-            sum=sums["total"],
-            state=states["total"]
-        )
-      )
+    statistics.append(StatisticData(start=hour, last_reset=last_reset, sum=running_sum, state=state))
 
-  return total_statistics
+  return statistics
+
 
 async def async_get_last_sum(hass: HomeAssistant, latest_date: datetime, statistic_id: str) -> float:
-  last_total_stat = await get_instance(hass).async_add_executor_job(
-    statistics_during_period,
-    hass,
-    latest_date - timedelta(days=7),
-    latest_date,
-    {statistic_id},
-    "hour",
-    None, 
-    {"sum"}
-  )
-  total_sum = last_total_stat[statistic_id][-1]["sum"] if statistic_id in last_total_stat and len(last_total_stat[statistic_id]) > 0 else 0
+  recorder = get_instance(hass)
+  for start in (latest_date - timedelta(days=7), datetime(1970, 1, 1, tzinfo=timezone.utc)):
+    rows = await recorder.async_add_executor_job(
+      statistics_during_period, hass, start, latest_date, {statistic_id}, "hour", None, {"sum"}
+    )
+    for row in reversed(rows.get(statistic_id, [])):
+      if row["sum"] is not None:
+        return row["sum"]
+  return 0
 
-  return total_sum
 
 def get_statistic_ids_to_remove(now, account_info):
   external_statistic_ids_to_remove = []

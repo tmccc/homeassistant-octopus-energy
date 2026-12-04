@@ -70,9 +70,10 @@ class OctopusEnergyHeatPumpLiveCoP(CoordinatorEntity, BaseOctopusEnergyHeatPumpS
         and result.data.heatPumpLivePerformance is not None):
       _LOGGER.debug(f"Updating OctopusEnergyHeatPumpLiveCoP for '{self._heat_pump_id}'")
 
-      self._state = 0
+      power_input = result.data.heatPumpLivePerformance.powerInput.value
+      self._state = None if power_input is None else 0
       # Only update the CoP if heat pump is actively running
-      if float(result.data.heatPumpLivePerformance.powerInput.value) != 0:
+      if power_input is not None and float(power_input) != 0:
         self._state = float(result.data.heatPumpLivePerformance.coefficientOfPerformance) if result.data.heatPumpLivePerformance.coefficientOfPerformance is not None else None
 
       self._attributes["read_at"] = datetime.fromisoformat(result.data.heatPumpLivePerformance.readAt)

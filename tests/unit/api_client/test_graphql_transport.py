@@ -12,6 +12,7 @@ from custom_components.octopus_energy.api_client import (
   AuthenticationException,
   ConnectionException,
   OctopusEnergyApiClient,
+  PermissionException,
   RequestException,
   ServerException,
   TimeoutException,
@@ -61,7 +62,7 @@ async def test_query_and_token_exchange_raise_safe_transport_errors(monkeypatch,
   assert session.post.call_args.kwargs["allow_redirects"] is False
   assert session.post.call_args.kwargs["timeout"] == client._timeout
   assert client._is_api_key_invalid is False
-  if not authenticated and error is ConnectionException:
+  if not authenticated:
     assert client._token_retrieval_failures == 1
 
 
@@ -82,6 +83,7 @@ async def test_interrupted_graphql_body_raises_connection_error(monkeypatch):
   (404, PRIVATE_VALUE, RequestException, "request failed"),
   (503, PRIVATE_VALUE, ServerException, "server error"),
   (401, PRIVATE_VALUE, AuthenticationException, "authentication failed"),
+  (403, PRIVATE_VALUE, PermissionException, "denied permission"),
   (403, f"The request could not be satisfied. CloudFront {PRIVATE_VALUE}", ServerException, "server error"),
   (200, f"<h1>{PRIVATE_VALUE}</h1>", RequestException, "invalid JSON"),
   (200, json.dumps({"errors": PRIVATE_VALUE}), RequestException, "invalid GraphQL error response"),
@@ -168,4 +170,81 @@ async def test_http_rejection_of_refresh_token_falls_back_to_api_key(monkeypatch
   assert f'APIKey: "{PRIVATE_VALUE}"' in fallback
   assert client._graphql_refresh_token == "new-refresh-token"
   assert client._graphql_expiration == expiration
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,code,message", [
+  (429, None, "HTTP 429"),
+  (200, "KT-CT-1199", "KT-CT-1199"),
+  (200, "KT-CT-11334", "KT-CT-11334"),
+])
+async def test_token_retrieval_rejections_use_cooldown_and_keep_safe_codes(monkeypatch, caplog, status, code, message):
+  client, session = mock_client(monkeypatch, authenticated=False)
+  body = PRIVATE_VALUE if code is None else json.dumps({"errors": [{"message": PRIVATE_VALUE, "extensions": {"errorCode": code}}]})
+  session.post.return_value.__aenter__.return_value = response(status, body)
+
+  with pytest.raises(RequestException, match=message) as caught:
+    await client.async_refresh_token()
+  with pytest.raises(ServerException, match="cooldown"):
+    await client.async_refresh_token()
+
+  assert session.post.call_count == 1
+  assert client._token_retrieval_failures == 1
+  assert client._is_api_key_invalid is False
+  assert PRIVATE_VALUE not in str(caught.value)
+  assert PRIVATE_VALUE not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["KT-CT-1120", "KT-CT-1124"])
+async def test_expired_token_is_cleared_even_when_returning_raw_graphql_errors(monkeypatch, code):
+  client, session = mock_client(monkeypatch, authenticated=True)
+  client._graphql_refresh_token = "test-refresh-token"
+  body = {"data": None, "errors": [{"message": "Expired", "extensions": {"errorCode": code}}]}
+  session.post.return_value.__aenter__.return_value = response(200, json.dumps(body))
+
+  assert await client.async_run_graphql_query(QUERY) == body
+  assert client._graphql_token is None
+  assert client._graphql_expiration is None
+  assert client._graphql_refresh_token == "test-refresh-token"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_third_party_http_rejection_preserves_octopus_credentials(monkeypatch, status):
+  client, session = mock_client(monkeypatch, authenticated=True)
+  client._graphql_refresh_token = "test-refresh-token"
+  client._graphql_refresh_expiration = now() + timedelta(days=1)
+  expiration = client._graphql_expiration
+  refresh_expiration = client._graphql_refresh_expiration
+  session.get.return_value.__aenter__ = AsyncMock(return_value=response(status, PRIVATE_VALUE))
+  session.get.return_value.__aexit__ = AsyncMock(return_value=False)
+
+  with pytest.raises(PermissionException):
+    await client.async_get_free_electricity_sessions("A-FIXTURE0")
+  assert client._graphql_token == "test-access-token"
+  assert client._graphql_refresh_token == "test-refresh-token"
+  assert client._graphql_expiration == expiration
+  assert client._graphql_refresh_expiration == refresh_expiration
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [aiohttp.ServerDisconnectedError(PRIVATE_VALUE), OSError(PRIVATE_VALUE)])
+async def test_legacy_account_query_normalizes_connection_errors(monkeypatch, failure):
+  client, session = mock_client(monkeypatch, authenticated=True)
+  session.post.return_value.__aenter__.side_effect = failure
+  with pytest.raises(ConnectionException, match="Could not reach the Octopus Energy API") as caught:
+    await client.async_get_account("A-FIXTURE0")
+  assert PRIVATE_VALUE not in str(caught.value)
+  assert caught.value.__suppress_context__
+
+
+@pytest.mark.asyncio
+async def test_legacy_requests_inherit_configured_timeout():
+  client = OctopusEnergyApiClient("fixture", timeout_in_seconds=7)
+  try:
+    session = await client._create_client_session()
+    assert session.timeout.total == session.timeout.sock_connect == session.timeout.sock_read == 7
+  finally:
+    await client.async_close()
   assert client._is_api_key_invalid is False

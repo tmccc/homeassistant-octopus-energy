@@ -44,7 +44,7 @@ class OctopusEnergyElectricityNextDayRates(OctopusEnergyElectricitySensor, Event
     # If not None, we got an initial value.
     await super().async_added_to_hass()
     
-    self._hass.bus.async_listen(self._attr_event_types[0], self._async_handle_event)
+    self.async_on_remove(self._hass.bus.async_listen(self._attr_event_types[0], self._async_handle_event))
 
   async def async_get_last_event_data(self):
     data = await super().async_get_last_event_data()

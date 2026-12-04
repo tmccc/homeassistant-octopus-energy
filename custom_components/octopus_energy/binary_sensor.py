@@ -18,6 +18,7 @@ from .api_client.heat_pump import HeatPumpResponse
 from .heat_pump import get_mock_heat_pump_id
 from .heat_pump.weather_compensation_enabled import OctopusEnergyHeatPumpWeatherCompensationEnabled
 from .utils.debug_overrides import async_get_account_debug_override
+from .utils.entity_services import async_entity_method
 
 from .const import (
   CONFIG_DEFAULT_MINIMUM_DISPATCH_DURATION_IN_MINUTES,
@@ -143,7 +144,7 @@ def get_intelligent_entities(hass, account_id: str, config: dict):
               extra=vol.ALLOW_EXTRA,
             ),
           ),
-          "async_refresh_dispatches"
+          async_entity_method("async_refresh_dispatches")
         )
 
       platform.async_register_entity_service(
@@ -156,7 +157,7 @@ def get_intelligent_entities(hass, account_id: str, config: dict):
           extra=vol.ALLOW_EXTRA,
         ),
         ),
-        "async_get_point_in_time_intelligent_dispatch_history",
+        async_entity_method("async_get_point_in_time_intelligent_dispatch_history"),
         supports_response=SupportsResponse.ONLY
       )
 

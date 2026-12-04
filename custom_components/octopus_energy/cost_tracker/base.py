@@ -1,8 +1,10 @@
 from homeassistant.helpers.device import async_entity_id_to_device
 
 
-def get_cost_tracker_unique_id(tracker_name: str, peak_type = None):
-  base_name = f"octopus_energy_cost_tracker_{tracker_name}"
+def get_cost_tracker_unique_id(tracker_id: str, peak_type=None, period=None):
+  base_name = f"octopus_energy_cost_tracker_{tracker_id}"
+  if period is not None:
+    base_name = f"{base_name}_{period}"
   return f"{base_name}_{peak_type}" if peak_type is not None else base_name
 
 

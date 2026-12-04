@@ -1,12 +1,16 @@
+import asyncio
 import logging
 from datetime import datetime, timedelta
 
 import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import SupportsResponse
-from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.device import async_entity_id_to_device
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.components.recorder import get_instance
 from homeassistant.util.dt import (utcnow, as_local)
@@ -34,6 +38,7 @@ from .config.tariff_comparison import async_migrate_tariff_comparison_config
 
 from .config.main import async_migrate_main_config
 from .config.cost_tracker import async_migrate_cost_tracker_config, build_cost_tracker_unique_id
+from .cost_tracker.base import get_cost_tracker_unique_id
 from .customer_api_services import async_register_customer_api_services, get_account_client
 from .utils import get_active_tariff, get_tariff_parts
 from .utils.debug_overrides import async_get_account_debug_override, async_get_meter_debug_override
@@ -54,6 +59,7 @@ from .storage.heat_pump_ids import async_load_cached_heat_pump_ids, async_save_c
 
 from .const import (
   CONFIG_COST_TRACKER_MPAN,
+  CONFIG_COST_TRACKER_NAME,
   CONFIG_COST_TRACKER_TARGET_ENTITY_ID,
   CONFIG_DEFAULT_MINIMUM_DISPATCH_DURATION_IN_MINUTES,
   CONFIG_MAIN_AUTO_DISCOVER_COST_TRACKERS,
@@ -112,6 +118,7 @@ _LOGGER = logging.getLogger(__name__)
 SCAN_INTERVAL = timedelta(minutes=1)
 
 RUN_GRAPHQL_QUERY_MINIMUM_INTERVAL = timedelta(minutes=1)
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 async def async_remove_config_entry_device(
   hass, config_entry, device_entry
@@ -139,11 +146,13 @@ async def async_migrate_entry(hass, config_entry):
       new_data = await async_migrate_cost_tracker_config(config_entry.version, new_data, hass.config_entries.async_entries)
 
       if config_entry.version < 9:
-        async_remove_helper_config_entry_from_source_device(
-          hass,
-          helper_config_entry_id=config_entry.entry_id,
-          source_device_id=new_data[CONFIG_COST_TRACKER_TARGET_ENTITY_ID],
-        )
+        source_device = async_entity_id_to_device(hass, new_data[CONFIG_COST_TRACKER_TARGET_ENTITY_ID])
+        if source_device is not None:
+          async_remove_helper_config_entry_from_source_device(
+            hass,
+            helper_config_entry_id=config_entry.entry_id,
+            source_device_id=source_device.id,
+          )
 
       if config_entry.version < 12:
         unique_id = build_cost_tracker_unique_id(
@@ -175,6 +184,27 @@ async def _async_close_client(hass, account_id: str):
       await client.async_close()
       _LOGGER.debug('Home pro client closed.')
 
+async def _async_release_account(hass, account_id):
+  try:
+    await _async_close_client(hass, account_id)
+  finally:
+    hass.data[DOMAIN].pop(account_id, None)
+
+def _account_children(hass, account_id):
+  return [
+    child for child in hass.config_entries.async_entries(DOMAIN, include_ignore=False)
+    if child.data.get(CONFIG_KIND) in (CONFIG_KIND_COST_TRACKER, CONFIG_KIND_TARIFF_COMPARISON)
+    and child.data.get(CONFIG_ACCOUNT_ID) == account_id and child.disabled_by is None
+  ]
+
+def _missing_account_issue(hass, entry, *, missing: bool):
+  key = f"missing_parent_account_{entry.entry_id}"
+  if missing:
+    ir.async_create_issue(hass, DOMAIN, key, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+                          translation_key="missing_parent_account", translation_placeholders={"entry_title": entry.title})
+  else:
+    ir.async_delete_issue(hass, DOMAIN, key)
+
 async def async_setup_entry(hass, entry):
   """This is called from the config flow."""
   hass.data.setdefault(DOMAIN, {})
@@ -182,11 +212,15 @@ async def async_setup_entry(hass, entry):
   config = dict(entry.data)
 
   account_id = config[CONFIG_ACCOUNT_ID]
-  hass.data[DOMAIN].setdefault(account_id, {})
 
   if config[CONFIG_KIND] == CONFIG_KIND_ACCOUNT:
-    await async_setup_dependencies(hass, config, entry.entry_id)
-    await hass.config_entries.async_forward_entry_setups(entry, ACCOUNT_PLATFORMS)
+    hass.data[DOMAIN].setdefault(account_id, {})
+    try:
+      await async_setup_dependencies(hass, config, entry.entry_id)
+      await hass.config_entries.async_forward_entry_setups(entry, ACCOUNT_PLATFORMS)
+    except (Exception, asyncio.CancelledError):
+      await _async_release_account(hass, account_id)
+      raise
 
     async def async_close_connection(_) -> None:
       """Close client."""
@@ -198,16 +232,13 @@ async def async_setup_entry(hass, entry):
 
     # If the main account has been reloaded, then reload all other entries to make sure they're referencing
     # the correct references (e.g. rate coordinators)
-    child_entries = hass.config_entries.async_entries(DOMAIN, include_ignore=False)
-    for child_entry in child_entries:
-      child_entry_config = dict(child_entry.data)
-
-      if child_entry_config[CONFIG_KIND] != CONFIG_KIND_ACCOUNT and child_entry_config[CONFIG_ACCOUNT_ID] == account_id:
-        await hass.config_entries.async_reload(child_entry.entry_id)
+    for child in _account_children(hass, account_id):
+      if child.state.recoverable and child.state is not ConfigEntryState.SETUP_IN_PROGRESS:
+        hass.config_entries.async_schedule_reload(child.entry_id)
 
     if CONFIG_MAIN_AUTO_DISCOVER_COST_TRACKERS in config and config[CONFIG_MAIN_AUTO_DISCOVER_COST_TRACKERS] == True:
       discovery_manager = DiscoveryManager(hass, account_id)
-      await discovery_manager.async_setup()
+      entry.async_on_unload(await discovery_manager.async_setup())
       hass.data[DOMAIN][account_id][DATA_DISCOVERY_MANAGER] = discovery_manager
   
   elif (config[CONFIG_KIND] == CONFIG_KIND_TARGET_RATE or config[CONFIG_KIND] == CONFIG_KIND_ROLLING_TARGET_RATE):
@@ -223,7 +254,12 @@ async def async_setup_entry(hass, entry):
     
   elif config[CONFIG_KIND] == CONFIG_KIND_COST_TRACKER:
     if DOMAIN not in hass.data or account_id not in hass.data[DOMAIN] or DATA_ACCOUNT not in hass.data[DOMAIN][account_id]:
+      if not any(parent.data.get(CONFIG_KIND) == CONFIG_KIND_ACCOUNT and parent.data.get(CONFIG_ACCOUNT_ID) == account_id
+                 for parent in hass.config_entries.async_entries(DOMAIN, include_ignore=False)):
+        _missing_account_issue(hass, entry, missing=True)
       raise ConfigEntryNotReady("Account has not been setup")
+    _missing_account_issue(hass, entry, missing=False)
+    await _async_migrate_cost_tracker_entities(hass, entry)
     
     now = utcnow()
     account_result = hass.data[DOMAIN][account_id][DATA_ACCOUNT]
@@ -243,7 +279,11 @@ async def async_setup_entry(hass, entry):
   
   elif config[CONFIG_KIND] == CONFIG_KIND_TARIFF_COMPARISON:
     if DOMAIN not in hass.data or account_id not in hass.data[DOMAIN] or DATA_ACCOUNT not in hass.data[DOMAIN][account_id]:
+      if not any(parent.data.get(CONFIG_KIND) == CONFIG_KIND_ACCOUNT and parent.data.get(CONFIG_ACCOUNT_ID) == account_id
+                 for parent in hass.config_entries.async_entries(DOMAIN, include_ignore=False)):
+        _missing_account_issue(hass, entry, missing=True)
       raise ConfigEntryNotReady("Account has not been setup")
+    _missing_account_issue(hass, entry, missing=False)
     
     now = utcnow()
     account_result = hass.data[DOMAIN][account_id][DATA_ACCOUNT]
@@ -276,6 +316,22 @@ async def async_setup_entry(hass, entry):
 
   return True
 
+async def _async_migrate_cost_tracker_entities(hass, entry):
+  old_ids = {
+    get_cost_tracker_unique_id(entry.data[CONFIG_COST_TRACKER_NAME], peak, period):
+      get_cost_tracker_unique_id(entry.entry_id, peak, period)
+    for period in (None, "week", "month") for peak in (None, "peak", "off_peak", "standard")
+  }
+
+  def migrate(entity):
+    if entity.domain != "sensor" or entity.platform != DOMAIN:
+      return None
+    if entity.unique_id in old_ids and old_ids[entity.unique_id] != entity.unique_id:
+      return {"new_unique_id": old_ids[entity.unique_id]}
+    return None
+
+  await er.async_migrate_entries(hass, entry.entry_id, migrate)
+
 def _async_get_device_by_identifier(
   device_registry: dr.DeviceRegistry,
   identifier: tuple[str, str],
@@ -285,6 +341,14 @@ def _async_get_device_by_identifier(
   if hasattr(device_registry, "async_get_device_by_identifier") and config_entry_id is not None:
     return device_registry.async_get_device_by_identifier(identifier, config_entry_id)
   return device_registry.async_get_device(identifiers={identifier})
+
+def _async_remove_account_device(device_registry, device, entry_id):
+  if device is None or entry_id not in device.config_entries:
+    return
+  if device.config_entries == {entry_id}:
+    device_registry.async_remove_device(device.id)
+  else:
+    device_registry.async_update_device(device.id, remove_config_entry_id=entry_id)
 
 async def async_setup_dependencies(hass, config, entry_id: str | None = None):
   """Setup the coordinator and api client which will be shared by various entities"""
@@ -346,7 +410,7 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
         translation_key="invalid_api_key",
         translation_placeholders={ "account_id": account_id },
       )
-      raise ConfigEntryNotReady(f"Failed to retrieve account information: {api_exception_to_string(e)}")
+      raise ConfigEntryAuthFailed(api_exception_to_string(e)) from e
     else:
       account_info = await async_load_cached_account(hass, account_id)
       if (account_info is None):
@@ -370,12 +434,12 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
           gas_device = _async_get_device_by_identifier(device_registry, (DOMAIN, f"gas_{serial_number}_{mprn}"), entry_id)
           if gas_device is not None:
             _LOGGER.debug(f'Removed gas device {serial_number}/{mprn} due to no active tariff')
-            device_registry.async_remove_device(gas_device.id)
+            _async_remove_account_device(device_registry, gas_device, entry_id)
 
         # Remove gas meter devices which had incorrect identifier
         gas_device = _async_get_device_by_identifier(device_registry, (DOMAIN, f"electricity_{serial_number}_{mprn}"), entry_id)
         if gas_device is not None:
-          device_registry.async_remove_device(gas_device.id)
+          _async_remove_account_device(device_registry, gas_device, entry_id)
 
   account_debug_override = await async_get_account_debug_override(hass, account_id)
   for point in account_info["electricity_meter_points"]:
@@ -389,7 +453,7 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
         _LOGGER.debug(f'Removed electricity device {serial_number}/{mpan} due to no active tariff')
         electricity_device = _async_get_device_by_identifier(device_registry, (DOMAIN, f"electricity_{serial_number}_{mpan}"), entry_id)
         if electricity_device is not None:
-          device_registry.async_remove_device(electricity_device.id)
+          _async_remove_account_device(device_registry, electricity_device, entry_id)
 
   should_mock_intelligent_data = account_debug_override.mock_intelligent_controls if account_debug_override is not None else False
   if should_mock_intelligent_data:
@@ -480,28 +544,32 @@ async def options_update_listener(hass, entry):
   """Handle options update."""
   await hass.config_entries.async_reload(entry.entry_id)
 
-  if entry.data[CONFIG_KIND] == CONFIG_KIND_ACCOUNT:
-    account_id = entry.data[CONFIG_ACCOUNT_ID]
-
-    # If the main account has been reloaded, then reload all other entries to make sure they're referencing
-    # the correct references (e.g. rate coordinators)
-    child_entries = hass.config_entries.async_entries(DOMAIN, include_ignore=False)
-    for child_entry in child_entries:
-      child_entry_config = dict(child_entry.data)
-
-      if child_entry_config[CONFIG_KIND] != CONFIG_KIND_ACCOUNT and child_entry_config[CONFIG_ACCOUNT_ID] == account_id:
-        await hass.config_entries.async_reload(child_entry.entry_id)
+async def async_remove_entry(hass, entry):
+  _missing_account_issue(hass, entry, missing=False)
+  if entry.data.get(CONFIG_KIND) == CONFIG_KIND_ACCOUNT:
+    for child in _account_children(hass, entry.data[CONFIG_ACCOUNT_ID]):
+      _missing_account_issue(hass, child, missing=True)
 
 async def async_unload_entry(hass, entry):
     """Unload a config entry."""
 
     unload_ok = False
     if entry.data[CONFIG_KIND] == CONFIG_KIND_ACCOUNT:
+      account_id = entry.data[CONFIG_ACCOUNT_ID]
+      unloaded_children = []
+      for child in _account_children(hass, account_id):
+        if child.state is ConfigEntryState.LOADED:
+          if not await hass.config_entries.async_unload(child.entry_id):
+            for previous in unloaded_children:
+              hass.config_entries.async_schedule_reload(previous.entry_id)
+            return False
+          unloaded_children.append(child)
       unload_ok = await hass.config_entries.async_unload_platforms(entry, ACCOUNT_PLATFORMS)
       if unload_ok:
-        account_id = entry.data[CONFIG_ACCOUNT_ID]
-        await _async_close_client(hass, account_id)
-        hass.data[DOMAIN].pop(account_id)
+        await _async_release_account(hass, account_id)
+      else:
+        for child in unloaded_children:
+          hass.config_entries.async_schedule_reload(child.entry_id)
 
     elif entry.data[CONFIG_KIND] == CONFIG_KIND_TARIFF_COMPARISON:
       unload_ok = await hass.config_entries.async_unload_platforms(entry, TARIFF_COMPARISON_PLATFORMS)
@@ -509,40 +577,44 @@ async def async_unload_entry(hass, entry):
     elif entry.data[CONFIG_KIND] == CONFIG_KIND_COST_TRACKER:
       unload_ok = await hass.config_entries.async_unload_platforms(entry, COST_TRACKER_PLATFORMS)
 
+    elif entry.data[CONFIG_KIND] in (CONFIG_KIND_TARGET_RATE, CONFIG_KIND_ROLLING_TARGET_RATE):
+      unload_ok = True
+
     return unload_ok
 
 async def async_setup(hass, config):
   """Set up is called when Home Assistant is loading our component."""
   async_register_customer_api_services(hass)
 
-  def purge_invalid_external_statistic_ids(call):
+  async def purge_invalid_external_statistic_ids(call):
     """Handle the service call."""
-
-    account_id = None
+    account_points = {"electricity_meter_points": {}, "gas_meter_points": {}}
     for entry in hass.config_entries.async_entries(DOMAIN, include_ignore=False):
-      if CONFIG_KIND in entry.data and entry.data[CONFIG_KIND] == CONFIG_KIND_ACCOUNT:
-        account_id = entry.data[CONFIG_ACCOUNT_ID]
+      if entry.state is not ConfigEntryState.LOADED or entry.data.get(CONFIG_KIND) != CONFIG_KIND_ACCOUNT:
+        continue
+      result = hass.data.get(DOMAIN, {}).get(entry.data[CONFIG_ACCOUNT_ID], {}).get(DATA_ACCOUNT)
+      if result is None or result.account is None:
+        continue
+      for field, identifier in (("electricity_meter_points", "mpan"), ("gas_meter_points", "mprn")):
+        for point in result.account[field]:
+          points = account_points[field]
+          merged = points.setdefault(point[identifier], {identifier: point[identifier], "agreements": [], "meters": []})
+          merged["agreements"].extend(point["agreements"])
+          merged["meters"].extend(point["meters"])
+    external_statistic_ids_to_remove = set(get_statistic_ids_to_remove(
+      utcnow(), {field: list(points.values()) for field, points in account_points.items()},
+    ))
+    if external_statistic_ids_to_remove:
+      get_instance(hass).async_clear_statistics(sorted(external_statistic_ids_to_remove))
 
-    if account_id is None:
-      raise Exception("Failed to find account id")
-      
-    account_result = hass.data[DOMAIN][account_id][DATA_ACCOUNT]
-    account_info = account_result.account if account_result is not None else None
-    
-    external_statistic_ids_to_remove = get_statistic_ids_to_remove(utcnow(), account_info)
-
-    if len(external_statistic_ids_to_remove) > 0:
-      get_instance(hass).async_clear_statistics(external_statistic_ids_to_remove)
-      _LOGGER.debug(f'Removing the following external statistics: {external_statistic_ids_to_remove}')
-
-  hass.services.async_register(DOMAIN, "purge_invalid_external_statistic_ids", purge_invalid_external_statistic_ids)
+  async_register_admin_service(hass, DOMAIN, "purge_invalid_external_statistic_ids", purge_invalid_external_statistic_ids)
 
   async def clear_all_cache_files(call):
     """Handle the service call."""
     cleared_files = await hass.async_add_executor_job(clear_cache_files, hass)
     _LOGGER.debug(f"Cleared the following cache files: {cleared_files}")
 
-  hass.services.async_register(DOMAIN, "clear_all_cache_files", clear_all_cache_files)
+  async_register_admin_service(hass, DOMAIN, "clear_all_cache_files", clear_all_cache_files)
 
   last_graphql_query_at: datetime | None = None
 
@@ -596,9 +668,10 @@ async def async_register_intelligent_devices(hass, config: dict, now: datetime, 
       if isinstance(e, ApiException) == False:
         raise
 
-      intelligent_devices = await async_load_cached_intelligent_devices(hass, account_id)
-      if (intelligent_devices is not None):
+      cached_devices = await async_load_cached_intelligent_devices(hass, account_id)
+      if cached_devices is not None:
         _LOGGER.warning(f"Using cached intelligent device information for {account_id} during startup. This data will be updated automatically when available.")
+      intelligent_devices = cached_devices or []
 
   hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DEVICES] = IntelligentDeviceCoordinatorResult(now, 1, intelligent_devices)
   hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DISPATCHES] = dict()

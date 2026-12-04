@@ -50,7 +50,7 @@ def validate_rate_weightings(weightings: list[dict]):
       error = f"start must be before end at index {index}"
       break
 
-    if (end - start).seconds != 1800: # 30 minutes
+    if end - start != timedelta(minutes=30):
       error = f"time period must be equal to 30 minutes at index {index}"
       break
 

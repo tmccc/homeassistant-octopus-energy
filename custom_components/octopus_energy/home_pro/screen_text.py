@@ -1,5 +1,6 @@
 import logging
 
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 
 from homeassistant.components.text import TextEntity
@@ -43,12 +44,12 @@ class OctopusEnergyHomeProScreenText(TextEntity, RestoreEntity):
 
   async def async_set_value(self, value: str) -> None:
     """Update the value."""
-    self._attr_native_value = value
     animation_type = "static"
     if value is not None and len(value) > 3:
       animation_type = "scroll"
 
-    await self._client.async_set_screen(self._attr_native_value, animation_type, "text", 200, 100)
+    await self._client.async_set_screen(value, animation_type, "text", 200, 100)
+    self._attr_native_value = value
     self.async_write_ha_state()
 
   async def async_added_to_hass(self):
@@ -58,10 +59,9 @@ class OctopusEnergyHomeProScreenText(TextEntity, RestoreEntity):
     state = await self.async_get_last_state()
     
     if state is not None:
-      if state.state is not None:
+      if state.state not in (None, STATE_UNKNOWN, STATE_UNAVAILABLE):
         self._attr_native_value = state.state
-        self._attr_state = state.state
       
       self._attributes = dict_to_typed_dict(state.attributes)
     
-      _LOGGER.debug(f'Restored OctopusEnergyPreviousAccumulativeElectricityCostTariffOverride state: {self._attr_state}')
+      _LOGGER.debug("Restored Home Pro screen text state")

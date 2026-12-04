@@ -91,7 +91,8 @@ class OctopusEnergyHeatPumpWeatherCompensationMaximumTemperature(CoordinatorEnti
         and result.data.heatPumpControllerConfiguration.heatPump.weatherCompensation.currentRange.maximum is not None):
       _LOGGER.debug(f"Updating OctopusEnergyHeatPumpWeatherCompensationMaximumTemperature for '{self._heat_pump_id}'")
 
-      self._state = float(result.data.heatPumpControllerConfiguration.heatPump.weatherCompensation.currentRange.maximum.value)
+      value = result.data.heatPumpControllerConfiguration.heatPump.weatherCompensation.currentRange.maximum.value
+      self._state = float(value) if value is not None else None
       self._last_updated = current
 
     self._attributes = dict_to_typed_dict(self._attributes)

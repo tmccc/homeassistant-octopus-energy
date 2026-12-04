@@ -21,7 +21,7 @@ from ..const import (
   CONFIG_MAIN_HOME_PRO_ADDRESS,
   CONFIG_MAIN_HOME_PRO_API_KEY
 )
-from ..api_client import AuthenticationException, OctopusEnergyApiClient, RequestException, ServerException
+from ..api_client import ApiException, AuthenticationException, OctopusEnergyApiClient, RequestException
 from ..api_client_home_pro import OctopusEnergyHomeProApiClient
 
 async def async_migrate_main_config(version: int, data: {}):
@@ -114,29 +114,28 @@ async def async_migrate_main_config(version: int, data: {}):
 
   return new_data
 
-async def async_validate_main_config(data, account_ids = []):
-  errors = {}
-
-  if data[CONFIG_ACCOUNT_ID] in account_ids:
-    errors[CONFIG_ACCOUNT_ID] = "duplicate_account"
-    return errors
-  
-  if CONFIG_MAIN_API_KEY not in data:
-    errors[CONFIG_MAIN_API_KEY] = "api_key_not_set"
-    return errors
-  
-  client = OctopusEnergyApiClient(data[CONFIG_MAIN_API_KEY])
+async def async_validate_account_credentials(account_id, api_key):
+  if not api_key:
+    return "api_key_not_set"
+  client = OctopusEnergyApiClient(api_key)
 
   try:
-    account_info = await client.async_get_account(data[CONFIG_ACCOUNT_ID])
+    account_info = await client.async_get_account(account_id)
   except RequestException:
-    # Treat errors as not finding the account
-    account_info = None
-  except ServerException:
-    errors[CONFIG_MAIN_API_KEY] = "server_error"
-  
-  if (CONFIG_MAIN_API_KEY not in errors and account_info is None):
-    errors[CONFIG_MAIN_API_KEY] = "account_not_found"
+    return "account_not_found"
+  except ApiException:
+    return "server_error"
+  finally:
+    await client.async_close()
+  return "account_not_found" if account_info is None else None
+
+async def async_validate_main_config(data, account_ids=()):
+  if data[CONFIG_ACCOUNT_ID] in account_ids:
+    return {CONFIG_ACCOUNT_ID: "duplicate_account"}
+  error = await async_validate_account_credentials(data[CONFIG_ACCOUNT_ID], data.get(CONFIG_MAIN_API_KEY))
+  if error == "api_key_not_set":
+    return {CONFIG_MAIN_API_KEY: error}
+  errors = {CONFIG_MAIN_API_KEY: error} if error else {}
 
   if (CONFIG_MAIN_HOME_MINI_SETTINGS in data and 
       CONFIG_MAIN_SUPPORTS_LIVE_CONSUMPTION in data[CONFIG_MAIN_HOME_MINI_SETTINGS] and
@@ -175,7 +174,9 @@ async def async_validate_main_config(data, account_ids = []):
           errors[CONFIG_MAIN_HOME_PRO_SETTINGS] = "home_pro_not_responding"
       except AuthenticationException:
         errors[CONFIG_MAIN_HOME_PRO_SETTINGS] = "home_pro_authentication_failed"
-      except:
+      except Exception:
         errors[CONFIG_MAIN_HOME_PRO_SETTINGS] = "home_pro_connection_failed"
+      finally:
+        await home_pro_client.async_close()
 
   return errors

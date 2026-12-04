@@ -91,7 +91,8 @@ class OctopusEnergyHeatPumpFixedTargetFlowTemperature(CoordinatorEntity, BaseOct
         and result.data.heatPumpControllerConfiguration.heatPump.heatingFlowTemperature.currentTemperature is not None):
       _LOGGER.debug(f"Updating OctopusEnergyHeatPumpFixedTargetFlowTemperature for '{self._heat_pump_id}'")
 
-      self._state = float(result.data.heatPumpControllerConfiguration.heatPump.heatingFlowTemperature.currentTemperature.value)
+      value = result.data.heatPumpControllerConfiguration.heatPump.heatingFlowTemperature.currentTemperature.value
+      self._state = float(value) if value is not None else None
       self._last_updated = current
 
     self._attributes = dict_to_typed_dict(self._attributes)

@@ -110,8 +110,10 @@ class OctopusEnergyHomeProApiClient:
         "animationInterval": animation_interval
       }
 
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with client.post(url, json=payload, headers=headers, allow_redirects=False) as response:
         await self.__async_read_response__(response, url)
+        if not 200 <= response.status < 300:
+          raise RequestException("The Home Pro screen service rejected the request", [])
     
     except TimeoutError:
       _LOGGER.warning(f'Failed to connect. Timeout of {self._timeout} exceeded.')

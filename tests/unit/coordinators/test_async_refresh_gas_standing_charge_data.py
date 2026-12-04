@@ -1,3 +1,6 @@
+from zoneinfo import ZoneInfo
+
+from homeassistant.util import dt
 from datetime import datetime, timedelta
 import pytest
 import mock
@@ -41,6 +44,11 @@ def get_account_info(is_active_agreement = True):
       }
     ]
   }
+
+@pytest.fixture(autouse=True)
+def london_timezone(monkeypatch):
+  monkeypatch.setattr(dt, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/London"))
+
 
 @pytest.mark.asyncio
 async def test_when_account_info_is_none_then_existing_standing_charge_returned():

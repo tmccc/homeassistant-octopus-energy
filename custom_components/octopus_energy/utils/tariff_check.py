@@ -2,6 +2,8 @@ from . import get_tariff_parts
 from ..api_client import (OctopusEnergyApiClient)
 
 def is_agile_tariff(tariff_code: str):
+  if tariff_code is None:
+    return False
   parts = get_tariff_parts(tariff_code.upper())
 
   return parts is not None and "AGILE" in parts.product_code
@@ -18,6 +20,8 @@ def is_tariff_present(root_key: str, region: str, tariff_code: str, product) -> 
 async def check_tariff_override_valid(client: OctopusEnergyApiClient, original_tariff_code: str, tariff_code: str):
   tariff_parts = get_tariff_parts(tariff_code)
   original_tariff_parts = get_tariff_parts(original_tariff_code)
+  if tariff_parts is None or original_tariff_parts is None:
+    return "Enter a valid tariff code and check the configured meter tariff"
   if tariff_parts.energy != original_tariff_parts.energy:
     return f"Energy must match '{original_tariff_parts.energy}'"
   

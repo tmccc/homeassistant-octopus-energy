@@ -4,6 +4,7 @@ import voluptuous as vol
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_platform
+from homeassistant.helpers import entity_registry as er
 import homeassistant.helpers.config_validation as cv
 
 from .api_client.heat_pump import HeatPumpResponse
@@ -84,6 +85,18 @@ def setup_heat_pump_sensors(hass: HomeAssistant, client: OctopusEnergyApiClient,
         ))
 
   if len(entities) > 0:
+    # The old ID was shared by all water zones. Keep the persisted entity ID and
+    # its history while assigning the original zone its own unique ID.
+    registry = er.async_get(hass)
+    legacy_unique_id = f"octopus_energy_heat_pump_{heat_pump_id}"
+    legacy_entity_id = registry.async_get_entity_id("water_heater", DOMAIN, legacy_unique_id)
+    if legacy_entity_id is not None:
+      legacy_entry = registry.async_get(legacy_entity_id)
+      matches = [entity for entity in entities if entity.name == legacy_entry.original_name]
+      original_zone = matches[0] if len(matches) == 1 else entities[0]
+      if registry.async_get_entity_id("water_heater", DOMAIN, original_zone.unique_id) is None:
+        registry.async_update_entity(legacy_entity_id, new_unique_id=original_zone.unique_id)
+
     platform = entity_platform.async_get_current_platform()
     platform.async_register_entity_service(
       "boost_water_heater",

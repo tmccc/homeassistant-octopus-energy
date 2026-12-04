@@ -52,6 +52,7 @@ class OctopusEnergyPreviousAccumulativeElectricityCostOverride(CoordinatorEntity
     self._request_attempts = 1
     self._rates = None
     self._standing_charge = None
+    self._rate_period = None
     
     CoordinatorEntity.__init__(self, coordinator)
     OctopusEnergyElectricitySensor.__init__(self, hass, meter, point)
@@ -126,12 +127,7 @@ class OctopusEnergyPreviousAccumulativeElectricityCostOverride(CoordinatorEntity
       target_tariff_code = self._config[CONFIG_TARIFF_COMPARISON_TARIFF_CODE]
 
       try:
-        if (self._rates is None or
-            self._standing_charge is None or
-            self._rates[0]["start"] != period_from or
-            self._rates[-1]["end"] != period_to or
-            self._standing_charge["start"] != period_from or
-            self._standing_charge["end"] != period_to):
+        if not self._rates or self._standing_charge is None or self._rate_period != (period_from, period_to):
 
           _LOGGER.debug(f"Retrieving rates and standing charge overrides for '{self._mpan}/{self._serial_number}' ({period_from} - {period_to})...")
           [rate_data, standing_charge] = await asyncio.gather(
@@ -141,6 +137,7 @@ class OctopusEnergyPreviousAccumulativeElectricityCostOverride(CoordinatorEntity
 
           self._rates = rate_data
           self._standing_charge = standing_charge
+          self._rate_period = (period_from, period_to)
 
           _LOGGER.debug(f"Rates and standing charge overrides for '{self._mpan}/{self._serial_number}' ({period_from} - {period_to}) retrieved")
 

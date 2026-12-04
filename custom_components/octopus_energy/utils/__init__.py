@@ -1,7 +1,7 @@
 
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from homeassistant.util.dt import (as_local, as_utc, parse_datetime)
 
@@ -9,6 +9,7 @@ from ..const import (
   REGEX_TARIFF_PARTS,
 )
 from ..utils.conversions import pence_to_pounds_pence_accurate
+from .datetime import local_day_bounds
 from .rate_information import get_current_rate_information
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,7 +26,9 @@ class TariffParts:
     self.product_code = product_code
     self.region = region
 
-def get_tariff_parts(tariff_code: str) -> TariffParts:
+def get_tariff_parts(tariff_code: str | None) -> TariffParts | None:
+  if tariff_code is None:
+    return None
   matches = re.search(REGEX_TARIFF_PARTS, tariff_code)
   if matches is None:
     return None
@@ -78,9 +81,7 @@ def get_active_tariff(utcnow: datetime, agreements):
   return None
 
 def get_off_peak_cost(current: datetime, rates: list):
-  # Need to use as local to ensure we get the correct from/to periods relative to our local time
-  today_start = as_utc(as_local(current).replace(hour=0, minute=0, second=0, microsecond=0))
-  today_end = today_start + timedelta(days=1)
+  today_start, today_end = local_day_bounds(current)
   off_peak_cost = None
 
   rate_charges = {}

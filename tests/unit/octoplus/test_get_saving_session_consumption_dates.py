@@ -1,9 +1,22 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import pytest
 
 
 from custom_components.octopus_energy.api_client.saving_sessions import SavingSession
 from custom_components.octopus_energy.octoplus import get_octoplus_session_consumption_dates
+
+
+def test_baseline_keeps_the_same_london_clock_time_across_dst():
+  # Monday 18:00 BST is 17:00 UTC. The previous Friday was on GMT.
+  start = datetime(2026, 3, 30, 17, tzinfo=timezone.utc)
+  duration = timedelta(minutes=90)
+  session = SavingSession("1", "ABC", start, start + duration, 0)
+
+  dates = get_octoplus_session_consumption_dates(session, [])
+
+  assert dates[0].start == datetime(2026, 3, 27, 18, tzinfo=timezone.utc)
+  assert dates[0].end == dates[0].start + duration
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("saving_session_start,expected_result",[

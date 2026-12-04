@@ -3,6 +3,16 @@ import pytest
 
 from custom_components.octopus_energy.utils.weightings import validate_rate_weightings
 
+def test_rejects_interval_a_day_and_thirty_minutes_long():
+  result = validate_rate_weightings([{
+    "start": "2024-12-24T00:00:00Z",
+    "end": "2024-12-25T00:30:00Z",
+    "weighting": 1.5,
+  }])
+
+  assert not result.success
+  assert result.error_message == "time period must be equal to 30 minutes at index 0"
+
 @pytest.mark.asyncio
 async def test_when_weightings_is_none_then_empty_list_returned():
   weightings: list[dict] = None
@@ -148,7 +158,7 @@ async def test_when_start_minute_is_not_valid_then_error_is_returned():
   ("2024-12-24T00:00:01Z", "2024-12-24T00:30:01Z"),
   ("2024-12-24T00:00:00.1Z", "2024-12-24T00:30:00.1Z"),
 ])
-async def test_when_time_period_is_not_thirty_minutes_then_error_is_returned(start: str, end: str):
+async def test_when_start_has_seconds_or_microseconds_then_error_is_returned(start: str, end: str):
   weightings: list[dict] = [
     {
       "start": start,

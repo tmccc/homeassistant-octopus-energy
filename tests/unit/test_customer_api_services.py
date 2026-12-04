@@ -5,6 +5,7 @@ from homeassistant.auth import auth_manager_from_config
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
+from homeassistant.helpers import device_registry as dr
 import pytest
 import pytest_asyncio
 
@@ -21,6 +22,9 @@ from custom_components.octopus_energy.const import DATA_CLIENT, DOMAIN
 @pytest_asyncio.fixture
 async def hass(tmp_path):
   instance = HomeAssistant(str(tmp_path))
+  if hasattr(dr, "async_setup"):
+    dr.async_setup(instance)
+  await dr.async_load(instance)
   instance.auth = await auth_manager_from_config(instance, [], [])
   assert await async_setup(instance, {})
   yield instance

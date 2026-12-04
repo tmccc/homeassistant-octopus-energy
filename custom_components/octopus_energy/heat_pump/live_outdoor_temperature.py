@@ -88,7 +88,8 @@ class OctopusEnergyHeatPumpLiveOutdoorTemperature(CoordinatorEntity, BaseOctopus
         and result.data.heatPumpLivePerformance.outdoorTemperature is not None):
       _LOGGER.debug(f"Updating OctopusEnergyHeatPumpLiveOutdoorTemperature for '{self._heat_pump_id}'")
 
-      self._state = float(result.data.heatPumpLivePerformance.outdoorTemperature.value)
+      value = result.data.heatPumpLivePerformance.outdoorTemperature.value
+      self._state = float(value) if value is not None else None
       self._attributes["read_at"] = datetime.fromisoformat(result.data.heatPumpLivePerformance.readAt)
       self._last_updated = current
 

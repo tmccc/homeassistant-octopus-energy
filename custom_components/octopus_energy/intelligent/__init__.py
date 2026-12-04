@@ -2,7 +2,7 @@ import logging
 from datetime import (datetime, timedelta, time)
 import re
 
-from homeassistant.util.dt import (utcnow, parse_datetime)
+from homeassistant.util.dt import (as_local, as_utc, utcnow, parse_datetime)
 
 from ..utils import get_active_tariff
 
@@ -533,6 +533,7 @@ def get_applicable_intelligent_dispatch_history(history: IntelligentDispatchesHi
   return applicable_history_item
 
 def get_dispatch_hours_for_intelligent_day(current: datetime, dispatches: list[SimpleIntelligentDispatchItem], cap_to_current = False) -> float:
+  current = as_local(current)
   if (current.hour < 12):
     start = (current - timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
   else:
@@ -544,11 +545,14 @@ def get_dispatch_hours_for_intelligent_day(current: datetime, dispatches: list[S
   if cap_to_current:
     end = min(end, current)
 
-  # Clip dispatches to the intelligent day so time outside of the day isn't counted
+  # Use local noon for the window and UTC for clipping and measuring real elapsed time.
+  start = as_utc(start)
+  end = as_utc(end)
+  dispatch_periods = ((as_utc(dispatch.start), as_utc(dispatch.end)) for dispatch in dispatches)
   periods = sorted(
-    (max(dispatch.start, start), min(dispatch.end, end))
-    for dispatch in dispatches
-    if dispatch.start < end and dispatch.end > start
+    (max(dispatch_start, start), min(dispatch_end, end))
+    for dispatch_start, dispatch_end in dispatch_periods
+    if dispatch_start < end and dispatch_end > start
   )
 
   hours = 0

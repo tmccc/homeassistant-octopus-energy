@@ -168,9 +168,9 @@ class OctopusEnergyIntelligentDispatching(MultiCoordinatorEntity, BinarySensorEn
     
   @callback
   async def async_get_point_in_time_intelligent_dispatch_history(self, point_in_time: datetime):
-    """Refresh dispatches"""
+    """Look up recent dispatch history already stored by the coordinator."""
     local_point_in_time = as_local(point_in_time)
-    result: IntelligentDispatchesCoordinatorResult = await self.coordinator.refresh_dispatches()
+    result: IntelligentDispatchesCoordinatorResult = self.coordinator.data
     applicable_dispatches = get_applicable_intelligent_dispatch_history(result.history if result is not None else None, local_point_in_time)
     if applicable_dispatches is not None:
       return applicable_dispatches.to_dict()

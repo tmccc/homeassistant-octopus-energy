@@ -50,7 +50,7 @@ class OctopusEnergyOctoplusSavingSessionEvents(OctopusEnergyOctoplusSensor, Even
     # If not None, we got an initial value.
     await super().async_added_to_hass()
     
-    self._hass.bus.async_listen(self._attr_event_types[0], self._async_handle_event)
+    self.async_on_remove(self._hass.bus.async_listen(self._attr_event_types[0], self._async_handle_event))
 
   async def async_get_last_event_data(self):
     data = await super().async_get_last_event_data()
@@ -69,7 +69,7 @@ class OctopusEnergyOctoplusSavingSessionEvents(OctopusEnergyOctoplusSensor, Even
 
     result = await self._client.async_join_octoplus_saving_session(self._account_id, event_code)
     if (result.is_successful == False):
-      raise ServiceValidationError(result.errors[0])
+      raise ServiceValidationError((result.errors or ["Octopus could not join the saving session"])[0])
 
     self._hass.data[DOMAIN][self._account_id][DATA_POWER_UP_DOWN_FORCE_UPDATE] = True
     return { "success": True }

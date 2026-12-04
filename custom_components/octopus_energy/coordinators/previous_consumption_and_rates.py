@@ -3,7 +3,7 @@ import logging
 from typing import Awaitable, Callable, Any
 import asyncio
 
-from homeassistant.util.dt import (utcnow, as_local)
+from homeassistant.util.dt import as_local, as_utc, utcnow
 from homeassistant.helpers.update_coordinator import (
   DataUpdateCoordinator
 )
@@ -19,12 +19,12 @@ from ..const import (
   DATA_INTELLIGENT_DISPATCHES,
   EVENT_ELECTRICITY_PREVIOUS_CONSUMPTION_RATES,
   EVENT_GAS_PREVIOUS_CONSUMPTION_RATES,
-  MINIMUM_CONSUMPTION_DATA_LENGTH,
   REFRESH_RATE_IN_MINUTES_PREVIOUS_CONSUMPTION
 )
 
 from ..api_client import (ApiException, OctopusEnergyApiClient)
 from ..utils import Tariff, private_rates_to_public_rates
+from ..utils.datetime import local_day_bounds
 
 from ..intelligent import adjust_intelligent_rates, is_intelligent_product
 from ..coordinators.intelligent_dispatches import IntelligentDispatchesCoordinatorResult
@@ -33,6 +33,8 @@ from ..utils.rate_information import get_min_max_average_rates
 from ..octoplus import get_octoplus_session_weekday_dates, get_octoplus_session_weekend_dates, OctoplusSessionConsumptionDate
 
 _LOGGER = logging.getLogger(__name__)
+_HALF_HOUR = timedelta(minutes=30)
+_RECENT_CONSUMPTION_PAGE_SIZE = 100
 
 def __get_interval_end(item):
     return (item["end"].timestamp(), item["end"].fold)
@@ -69,24 +71,24 @@ class PreviousConsumptionCoordinatorResult(BaseCoordinatorResult):
     self.latest_consumption_timestamp = latest_consumption_timestamp
 
 def contains_consumption(consumptions: list, current_consumption):
+  target_start = as_utc(current_consumption["start"])
   for consumption in consumptions:
-    if consumption["start"] == current_consumption["start"]:
+    if as_utc(consumption["start"]) == target_start:
       return True
   
   return False
 
 def extract_missing_consumption_periods(target_consumption_dates: list[OctoplusSessionConsumptionDate], consumptions: list):
+  slots = {
+    start for consumption in consumptions
+    if (start := as_utc(consumption["start"])) + _HALF_HOUR == as_utc(consumption["end"])
+  }
   new_target_consumption_dates = []
   for consumption_date in target_consumption_dates:
-    consumption_count = 0
-    for consumption in consumptions:
-      if consumption["start"] >= consumption_date.start and consumption["start"] <= consumption_date.end and consumption["end"] >= consumption_date.start and consumption["end"] <= consumption_date.end:
-        consumption_count += 1
-
-      if consumption_count >= 48:
-        break
-
-    if consumption_count < 48:
+    start = as_utc(consumption_date.start)
+    end = as_utc(consumption_date.end)
+    expected_slots = (end - start) // _HALF_HOUR
+    if any(start + offset * _HALF_HOUR not in slots for offset in range(expected_slots)):
       new_target_consumption_dates.append(consumption_date)
 
   return new_target_consumption_dates
@@ -106,9 +108,14 @@ async def async_get_missing_consumption(
                                                                serial_number,
                                                                consumption_date.start,
                                                                consumption_date.end))
-    consumption_data_responses = await asyncio.gather(*requests)
+    consumption_data_responses = await asyncio.gather(*requests, return_exceptions=True)
     for response in consumption_data_responses:
-      for response_consumption in response:
+      if isinstance(response, ApiException):
+        _LOGGER.debug("Preserving cached historic consumption after an Octopus Energy API error")
+        continue
+      if isinstance(response, BaseException):
+        raise response
+      for response_consumption in response or []:
         if contains_consumption(consumptions, response_consumption) == False:
           consumptions.append(response_consumption)
 
@@ -117,6 +124,7 @@ async def async_get_missing_consumption(
     if isinstance(e, ApiException) == False:
       _LOGGER.error(e)
       raise
+    return consumptions
 
 def remove_old_consumptions(consumptions: list, earliest_datetime: datetime):
   new_rates = []
@@ -146,6 +154,7 @@ async def async_enhance_with_historic_consumption(
   historic_weekday_consumptions = previous_data.historic_weekday_consumption if previous_data is not None else None
   if historic_weekday_consumptions is None:
     historic_weekday_consumptions = await async_load_historic_consumptions(identifier, serial_number, True)
+  historic_weekday_consumptions = list(historic_weekday_consumptions or [])
 
   previous_weekday_earliest_start = historic_weekday_consumptions[0]["start"] if historic_weekday_consumptions is not None and len(historic_weekday_consumptions) > 0 else None
   previous_weekday_latest_end = historic_weekday_consumptions[-1]["end"] if historic_weekday_consumptions is not None and len(historic_weekday_consumptions) > 0 else None
@@ -153,6 +162,7 @@ async def async_enhance_with_historic_consumption(
   historic_weekend_consumptions = previous_data.historic_weekend_consumption if previous_data is not None else None
   if historic_weekend_consumptions is None:
     historic_weekend_consumptions = await async_load_historic_consumptions(identifier, serial_number, False)
+  historic_weekend_consumptions = list(historic_weekend_consumptions or [])
 
   previous_weekend_earliest_start = historic_weekend_consumptions[0]["start"] if historic_weekend_consumptions is not None and len(historic_weekend_consumptions) > 0 else None
   previous_weekend_latest_end = historic_weekend_consumptions[-1]["end"] if historic_weekend_consumptions is not None and len(historic_weekend_consumptions) > 0 else None
@@ -211,30 +221,21 @@ async def async_enhance_with_historic_consumption(
   )
 
 def get_latest_day(consumption_data: list | None):
-  if consumption_data is None or len(consumption_data) < 1:
-    return None
-  
-  current_reduced_consumption_data = []
-  latest_reduced_consumption_data = None
-  previous_local_start = None
-  for consumption in consumption_data:
-    local_start = as_local(consumption["start"])
-    if (previous_local_start is not None and
-        (previous_local_start.day != local_start.day or previous_local_start.month != local_start.month or previous_local_start.year != local_start.year)):
-      
-      if len(current_reduced_consumption_data) == 48:
-        latest_reduced_consumption_data = current_reduced_consumption_data
+  intervals_by_day = {}
+  for consumption in consumption_data or []:
+    start = as_utc(consumption["start"])
+    if start + _HALF_HOUR == as_utc(consumption["end"]):
+      day_start, _ = local_day_bounds(start)
+      intervals_by_day.setdefault(day_start, {})[start] = consumption
 
-      current_reduced_consumption_data = []
-
-    previous_local_start = local_start
-    current_reduced_consumption_data.append(consumption)
-
-  if len(current_reduced_consumption_data) == 48:
-    latest_reduced_consumption_data = current_reduced_consumption_data
-
-  _LOGGER.debug(f"Latest day: {latest_reduced_consumption_data[-1]['end'] if latest_reduced_consumption_data is not None and len(latest_reduced_consumption_data) > 0 else None}")
-  return latest_reduced_consumption_data
+  for day_start in sorted(intervals_by_day, reverse=True):
+    _, day_end = local_day_bounds(day_start)
+    intervals = intervals_by_day[day_start]
+    expected_starts = [day_start + offset * _HALF_HOUR for offset in range((day_end - day_start) // _HALF_HOUR)]
+    if all(start in intervals for start in expected_starts):
+      _LOGGER.debug("Latest complete consumption day ends at %s", day_end)
+      return [intervals[start] for start in expected_starts]
+  return None
 
 async def async_fetch_consumption_and_rates(
   previous_data: PreviousConsumptionCoordinatorResult | None,
@@ -265,7 +266,7 @@ async def async_fetch_consumption_and_rates(
     
     try:
       if (is_electricity == True):
-        captured_consumption_data = await client.async_get_electricity_consumption(identifier, serial_number, page_size=52)
+        captured_consumption_data = await client.async_get_electricity_consumption(identifier, serial_number, page_size=_RECENT_CONSUMPTION_PAGE_SIZE)
         latest_consumption_timestamp = captured_consumption_data[-1]["end"] if captured_consumption_data is not None and len(captured_consumption_data) > 0 else latest_consumption_timestamp
         consumption_data = get_latest_day(captured_consumption_data)
 
@@ -320,7 +321,7 @@ async def async_fetch_consumption_and_rates(
         else:
           _LOGGER.debug(f"No previous consumption data retrieved for electricity {identifier}/{serial_number} - start: {captured_consumption_data[0]["start"] if captured_consumption_data is not None and len(captured_consumption_data) > 0 else ''}; end: {captured_consumption_data[-1]["end"] if captured_consumption_data is not None and len(captured_consumption_data) > 0 else ''}; total: {len(captured_consumption_data) if captured_consumption_data is not None else 0}")
       else:
-        captured_consumption_data = await client.async_get_gas_consumption(identifier, serial_number, page_size=52)
+        captured_consumption_data = await client.async_get_gas_consumption(identifier, serial_number, page_size=_RECENT_CONSUMPTION_PAGE_SIZE)
         latest_consumption_timestamp = captured_consumption_data[-1]["end"] if captured_consumption_data is not None and len(captured_consumption_data) > 0 else latest_consumption_timestamp
         consumption_data = get_latest_day(captured_consumption_data)
 
@@ -349,7 +350,7 @@ async def async_fetch_consumption_and_rates(
           _LOGGER.debug(f"No previous consumption data retrieved for gas {identifier}/{serial_number} - start: {captured_consumption_data[0]["start"] if captured_consumption_data is not None and len(captured_consumption_data) > 0 else ''}; end: {captured_consumption_data[-1]["end"] if captured_consumption_data is not None and len(captured_consumption_data) > 0 else ''}; total: {len(captured_consumption_data) if captured_consumption_data is not None else 0}")
       
       _LOGGER.debug(f"{'electricity' if is_electricity else 'gas'} {identifier}/{serial_number}: consumption_data: {len(consumption_data) if consumption_data is not None else None}; rate_data: {len(rate_data) if rate_data is not None else None}; standing_charge: {standing_charge}")
-      if consumption_data is not None and len(consumption_data) >= MINIMUM_CONSUMPTION_DATA_LENGTH and rate_data is not None and len(rate_data) > 0 and standing_charge is not None:
+      if consumption_data and rate_data and standing_charge is not None:
         _LOGGER.debug(f"Discovered previous consumption data for {'electricity' if is_electricity else 'gas'} {identifier}/{serial_number}")
         consumption_data = __sort_consumption(consumption_data)
 

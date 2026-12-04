@@ -1,13 +1,17 @@
 import base64
+from contextlib import asynccontextmanager
 import logging
 import json
+import re
 from typing import Any, List
+from urllib.parse import urlsplit
 import aiohttp
 import asyncio
 from asyncio import TimeoutError
 from datetime import (datetime, timedelta, time, timezone)
 
 from homeassistant.util.dt import (as_utc, now, as_local, parse_datetime, parse_date)
+from pydantic import ValidationError
 
 from ..const import INTEGRATION_USER_AGENT, INTELLIGENT_DEVICE_KIND_ELECTRIC_VEHICLE_CHARGERS
 
@@ -33,6 +37,11 @@ _LOGGER = logging.getLogger(__name__)
 # attempts to retrieve a new token, which keeps the rate limit tripped.
 MINIMUM_TOKEN_RETRIEVAL_COOLDOWN_IN_MINUTES = 1
 MAXIMUM_TOKEN_RETRIEVAL_COOLDOWN_IN_MINUTES = 30
+_TOKEN_AUTHENTICATION_ERROR_CODES = frozenset({"KT-CT-1139", "KT-CT-1143", "KT-CT-1134", "KT-CT-1135", "OE-0103"})
+_TOKEN_EXPIRATION_ERROR_CODES = frozenset({"KT-CT-1120", "KT-CT-1124"})
+_PERMISSION_ERROR_CODES = frozenset({"KT-CT-1111", "KT-CT-4177"})
+_PROVIDER_ERROR_CODE = re.compile(r"(?:KT-[A-Z]{2}|OE)-[0-9]{4,6}")
+_OCTOPUS_API_HOSTS = frozenset({"api.oegb-kraken.energy", "api.backend.octopus.energy", "api.octopus.energy"})
 
 api_token_query = '''mutation {{
 	obtainKrakenToken(input: {{ APIKey: "{api_key}" }}) {{
@@ -211,39 +220,27 @@ intelligent_dispatches_query = '''query {{
 	}}
 }}'''
 
-intelligent_device_query = '''query {{
-  electricVehicles {{
-		make
-		models {{
-			model
-			batterySize
-		}}
-	}}
-	chargePointVariants {{
-		make
-		models {{
-			model
-			powerInKw
-		}}
-	}}
-  devices(accountNumber: "{account_id}") {{
-		id
-		provider
-		deviceType
-    status {{
+intelligent_device_query = '''query IntelligentDevices($accountNumber: String!) {
+  devices(accountNumber: $accountNumber) {
+    id
+    provider
+    deviceType
+    status {
       current
-    }}
-		__typename
-		... on SmartFlexVehicle {{
-			make
-			model
-		}}
-		... on SmartFlexChargePoint {{
-			make
-			model
-		}}
-	}}
-}}'''
+    }
+    __typename
+    ... on SmartFlexVehicle {
+      make
+      model
+      vehicleBatterySize
+    }
+    ... on SmartFlexChargePoint {
+      make
+      model
+      chargePointPowerOutput
+    }
+  }
+}'''
 
 intelligent_settings_query = '''query {{
   devices(accountNumber: "{account_id}", deviceId: "{device_id}") {{
@@ -355,15 +352,11 @@ octoplus_scratchcard_query = '''query getActiveScratchcardDataV1($accountNumber:
   }
 }'''
 
-backend_octoplus_saving_session_join_mutation = '''mutation {{
-	joinSavingSessionsEvent(input: {{
-		accountNumber: "{account_id}"
-		eventCode: "{event_code}"
-	}}) {{
-		joinedEventCodes
-	}}
-}}
-'''
+backend_octoplus_saving_session_join_mutation = '''mutation JoinSavingSession($input: JoinSavingSessionsEventInput!) {
+  joinSavingSessionsEvent(input: $input) {
+    joinedEventCodes
+  }
+}'''
 
 backend_octoplus_saving_session_query = '''query {{
 	savingSessions {{
@@ -397,16 +390,13 @@ backend_octoplus_saving_session_query = '''query {{
 	}}
 }}'''
 
-backend_redeem_weekend_happy_hour_mutation = '''mutation {{
-	bookSavingSessionsWeekendHappyHourEvent(input: {{
-		accountNumber: "{account_id}"
-		eventCode: "{event_code}"
-	}}) {{
-    bookedEvent {{
-		  eventId
-    }}
-	}}
-}}'''
+backend_redeem_weekend_happy_hour_mutation = '''mutation BookWeekendHappyHour($input: BookSavingSessionsWeekendHappyHourEventInput!) {
+  bookSavingSessionsWeekendHappyHourEvent(input: $input) {
+    bookedEvent {
+      eventId
+    }
+  }
+}'''
 
 backend_wheel_of_fortune_query = '''query {{
   electricity: wheelOfFortuneSpinsAllowed(fuelType:ELECTRICITY, accountNumber: "{account_id}") {{
@@ -767,6 +757,8 @@ class RequestException(ApiException):
 
 class AuthenticationException(RequestException): ...
 
+class PermissionException(RequestException): ...
+
 class IntelligentBoostChargeException(RequestException):
   refusal_reason: str | None
 
@@ -791,6 +783,17 @@ def process_boost_charge_refusal(reason: str):
     return "Device is already fully charged"
   
   return None
+
+def _graphql_error_codes(data: dict) -> set[str]:
+  """Extract public Kraken error codes without exposing response contents."""
+  errors = data.get("errors")
+  if not isinstance(errors, list):
+    return set()
+  return {
+    code for error in errors
+    if isinstance(error, dict) and isinstance(extensions := error.get("extensions"), dict)
+    and isinstance(code := extensions.get("errorCode"), str) and _PROVIDER_ERROR_CODE.fullmatch(code)
+  }
 
 def process_graphql_response(
   data: Any, url: str, request_context: str, ignore_errors: bool,
@@ -820,21 +823,28 @@ def process_graphql_response(
     return data
 
   _LOGGER.warning("Octopus Energy returned GraphQL errors (%s)", request_context)
-  authentication_codes = ("KT-CT-1139", "KT-CT-1111", "KT-CT-1143", "KT-CT-1134", "KT-CT-1135", "OE-0103")
   if redact_errors:
-    if any((error.get("extensions") or {}).get("errorCode") in authentication_codes for error in graphql_errors):
-      raise AuthenticationException("Octopus Energy authentication failed", [])
-    raise RequestException("Octopus Energy rejected the authentication request", [])
+    codes = _graphql_error_codes(data)
+    details = f" ({', '.join(sorted(codes))})" if codes else ""
+    if codes & _TOKEN_AUTHENTICATION_ERROR_CODES:
+      raise AuthenticationException(f"Octopus Energy authentication failed{details}", [])
+    if "KT-CT-11334" in codes:
+      raise PermissionException(f"Octopus Energy account user API access is not enabled{details}", [])
+    if "KT-CT-1199" in codes:
+      raise RequestException(f"Octopus Energy rate-limited token retrieval{details}", [])
+    raise RequestException(f"Octopus Energy rejected the authentication request{details}", [])
 
   errors = [error["message"].strip(".,!") for error in graphql_errors]
   errors_as_string = ", ".join(errors)
   for error in graphql_errors:
     extensions = error.get("extensions") or {}
     code = extensions.get("errorCode")
-    if code in authentication_codes:
+    if isinstance(code, str) and code in _TOKEN_AUTHENTICATION_ERROR_CODES:
       raise AuthenticationException(f"Authentication failed - {errors_as_string}. See logs for more details.", errors)
     if code in accepted_error_codes:
       return None
+    if isinstance(code, str) and code in _PERMISSION_ERROR_CODES:
+      raise PermissionException(f"Octopus Energy denied permission - {errors_as_string}", errors)
     if "boostChargeRefusalReasons" in extensions:
       refusal_reason = process_boost_charge_refusal(extensions["boostChargeRefusalReasons"])
       raise IntelligentBoostChargeException(f"Boost failed - {refusal_reason} - {errors_as_string}. See logs for more details.", errors, refusal_reason)
@@ -872,7 +882,7 @@ class OctopusEnergyApiClient:
     self._gas_price_cap = gas_price_cap
     self._favour_direct_debit_rates = favour_direct_debit_rates
 
-    self._timeout = aiohttp.ClientTimeout(total=None, sock_connect=timeout_in_seconds, sock_read=timeout_in_seconds)
+    self._timeout = aiohttp.ClientTimeout(total=timeout_in_seconds, sock_connect=timeout_in_seconds, sock_read=timeout_in_seconds)
     self._default_headers = { "user-agent": INTEGRATION_USER_AGENT }
 
     self._session = None
@@ -898,8 +908,20 @@ class OctopusEnergyApiClient:
       if self._session is not None:
         return self._session
       
-      self._session = aiohttp.ClientSession(headers=self._default_headers, skip_auto_headers=['User-Agent'])
+      self._session = aiohttp.ClientSession(timeout=self._timeout, headers=self._default_headers, skip_auto_headers=['User-Agent'])
       return self._session
+
+  @asynccontextmanager
+  async def __async_request(self, method, url, **kwargs):
+    """Normalize connection and response-body failures for all HTTP requests."""
+    try:
+      session = await self._create_client_session()
+      async with getattr(session, method)(url, **kwargs) as response:
+        yield response
+    except TimeoutError:
+      raise  # Callers retain their API timeout handling.
+    except (aiohttp.ClientError, OSError):
+      raise ConnectionException("Could not reach the Octopus Energy API") from None
 
   async def async_refresh_token(self):
     """Refresh user token"""
@@ -946,10 +968,11 @@ class OctopusEnergyApiClient:
             self._is_api_key_invalid = True
             raise
 
-      except ServerException:
-        self._token_retrieval_failures += 1
-        self._token_retrieval_cooldown_until = now() + calculate_token_retrieval_cooldown(self._token_retrieval_failures)
-        _LOGGER.debug(f"Failed to retrieve auth token {self._token_retrieval_failures} time(s) in a row - not attempting again until {self._token_retrieval_cooldown_until}")
+      except ApiException:
+        if not self._is_api_key_invalid:
+          self._token_retrieval_failures += 1
+          self._token_retrieval_cooldown_until = now() + calculate_token_retrieval_cooldown(self._token_retrieval_failures)
+          _LOGGER.debug("Token retrieval failed %s consecutive times; cooling down until %s", self._token_retrieval_failures, self._token_retrieval_cooldown_until)
         raise
 
       self._token_retrieval_failures = 0
@@ -1091,10 +1114,9 @@ class OctopusEnergyApiClient:
     """Checks the headers are set correctly"""
     try:
       request_context = "test-headers"
-      client = await self._create_client_session()
       url = f'http://httpbin.org/headers'
       headers = { "Authorization": f"TEST", integration_context_header: request_context }
-      async with client.get(url, headers=headers) as response:
+      async with self.__async_request("get", url, headers=headers) as response:
 
         text = await response.text()
         response_body = json.loads(text)
@@ -1124,12 +1146,11 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "get-account"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       # Get account response
       payload = { "query": account_query.format(account_id=account_id) }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as account_response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as account_response:
         account_response_body = await self.__async_read_response__(account_response, url)
         _LOGGER.debug(f'account: {account_response_body}')
 
@@ -1282,15 +1303,12 @@ class OctopusEnergyApiClient:
   async def __async_post_graphql(self, base_url, payload, headers, *, ignore_errors=False, redact_errors=False):
     url = f'{base_url}/v1/graphql/'
     try:
-      client = await self._create_client_session()
-      async with client.post(url, json=payload, headers=headers, timeout=self._timeout, allow_redirects=False) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers, timeout=self._timeout, allow_redirects=False) as response:
         return await self.__async_read_response__(
           response, url, ignore_errors=ignore_errors, redact_errors=redact_errors, not_found_is_empty=False,
         )
     except TimeoutError:
       raise TimeoutException("Octopus Energy API request timed out") from None
-    except (aiohttp.ClientError, OSError):
-      raise ConnectionException("Could not reach the Octopus Energy API") from None
 
   async def async_get_heat_pump_ids(self, account_id: str, property_ids: list[str]):
     """Get the user's heat pump ids"""
@@ -1298,14 +1316,13 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "heatpump-ids"
-      client = await self._create_client_session()
       url = f'{self._backend_base_url}/v1/graphql/'
       
       heat_pump_ids = []
       for (property_id) in property_ids:
         payload = { "query": backend_heat_pump_ids_query.format(account_id=account_id, property_id=property_id) }
         headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-        async with client.post(url, json=payload, headers=headers) as heat_pump_response:
+        async with self.__async_request("post", url, json=payload, headers=headers) as heat_pump_response:
           response = await self.__async_read_response__(heat_pump_response, url)
 
           if (response is not None
@@ -1331,7 +1348,6 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "heatpump-configuration"
-      client = await self._create_client_session()
       url = f'{self._backend_base_url}/v1/graphql/'
       payload = {
         "query": backend_heat_pump_status_and_config_query.format(
@@ -1340,16 +1356,14 @@ class OctopusEnergyApiClient:
         )
       }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as heat_pump_response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as heat_pump_response:
         response = await self.__async_read_response__(heat_pump_response, url)
-
-        if (response is not None
-            and "data" in response
-            and "heatPumpControllerConfiguration" in response["data"]
-            and "heatPumpControllerStatus" in response["data"]
-            and "heatPumpLifetimePerformance" in response["data"]
-            and "heatPumpLivePerformance" in response["data"]):
-          return HeatPumpResponse.model_validate(response["data"])
+        data = response.get("data") if response is not None else None
+        if isinstance(data, dict) and HeatPumpResponse.model_fields.keys() <= data.keys():
+          try:
+            return HeatPumpResponse.model_validate(data)
+          except ValidationError:
+            raise RequestException("Octopus Energy returned invalid heat pump data", []) from None
 
       return None
 
@@ -1363,7 +1377,6 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "heatpump-hush-mode"
-      client = await self._create_client_session()
       url = f'{self._backend_base_url}/v1/graphql/'
       payload = {
         "query": backend_heat_pump_set_hush_mode_mutation.format(
@@ -1373,7 +1386,7 @@ class OctopusEnergyApiClient:
         )
       }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as heat_pump_response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as heat_pump_response:
         await self.__async_read_response__(heat_pump_response, url)
 
       return None
@@ -1388,12 +1401,11 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "set-heatpump-flow-temp"
-      client = await self._create_client_session()
       url = f'{self._backend_base_url}/v1/graphql/'
       query = backend_heat_pump_update_flow_temp_config_mutation.format(account_id=account_id, euid=euid, weather_comp_enabled=str(weather_comp_enabled).lower(), weather_comp_min_temperature=weather_comp_min_temperature, weather_comp_max_temperature=weather_comp_max_temperature, fixed_flow_temperature=fixed_flow_temperature) 
       payload = { "query": query }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as heat_pump_response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as heat_pump_response:
         await self.__async_read_response__(heat_pump_response, url)
     
     except TimeoutError:
@@ -1406,14 +1418,13 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "set-heatpump-mode"
-      client = await self._create_client_session()
       url = f'{self._backend_base_url}/v1/graphql/'
       query = (backend_heat_pump_set_zone_mode_with_setpoint_mutation.format(account_id=account_id, euid=euid, zone_id=zone_id, zone_mode=zone_mode, target_temperature=target_temperature) 
                if target_temperature is not None 
                else backend_heat_pump_set_zone_mode_without_setpoint_mutation.format(account_id=account_id, euid=euid, zone_id=zone_id, zone_mode=zone_mode))
       payload = { "query": query }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as heat_pump_response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as heat_pump_response:
         await self.__async_read_response__(heat_pump_response, url)
     
     except TimeoutError:
@@ -1426,12 +1437,11 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "set-heatpump-boost"
-      client = await self._create_client_session()
       url = f'{self._backend_base_url}/v1/graphql/'
       query = backend_heat_pump_boost_zone_mutation.format(account_id=account_id, euid=euid, zone_id=zone_id, end_at=end_datetime.isoformat(sep="T"), target_temperature=target_temperature) 
       payload = { "query": query }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as heat_pump_response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as heat_pump_response:
         await self.__async_read_response__(heat_pump_response, url)
     
     except TimeoutError:
@@ -1444,11 +1454,10 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "saving-sessions"
-      client = await self._create_client_session()
       url = f'{self._backend_base_url}/v1/graphql/'
       payload = { "query": backend_octoplus_saving_session_query.format(account_id=account_id) }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as account_response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as account_response:
         response_body = await self.__async_read_response__(account_response, url)
 
         if (response_body is not None and "data" in response_body):
@@ -1507,11 +1516,10 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "free-electricity-sessions"
-      client = await self._create_client_session()
       url = f'https://oe-api.davidskendall.co.uk/free_electricity.json'
       payload = { }
       headers = { integration_context_header: request_context }
-      async with client.get(url, json=payload, headers=headers) as response:
+      async with self.__async_request("get", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
 
         if (response_body is not None and "data" in response_body):
@@ -1541,14 +1549,13 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "octoplus-scratchcard"
-      client = await self._create_client_session()
       url = f'{self._backend_base_url}/v1/graphql/'
       payload = {
         "query": octoplus_scratchcard_query,
         "variables": {"accountNumber": account_id},
       }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         data = response_body.get("data") if response_body is not None else None
         scratchcard_data = data.get("octoplusActiveScratchcardData") if data is not None else None
@@ -1565,12 +1572,11 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "octoplus-points"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       # Get account response
       payload = { "query": octoplus_points_query }
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as account_response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as account_response:
         response_body = await self.__async_read_response__(account_response, url)
 
         if (response_body is not None and "data" in response_body and "loyaltyPointLedgers" in response_body["data"] and len(response_body["data"]["loyaltyPointLedgers"]) > 0):
@@ -1586,48 +1592,32 @@ class OctopusEnergyApiClient:
 
   async def async_redeem_weekend_happy_hour(self, account_id: str, event_code: str) -> JoinSavingSessionResponse:
     """Redeem a weekend happy hour"""
-    await self.async_refresh_token()
-
-    try:
-      request_context = "redeem-weekend-happy-hour"
-      client = await self._create_client_session()
-      url = f'{self._backend_base_url}/v1/graphql/'
-      payload = { "query": backend_redeem_weekend_happy_hour_mutation.format(account_id=account_id, event_code=event_code) }
-      headers = { "Authorization": self._graphql_token, integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as join_response:
-        try:
-          await self.__async_read_response__(join_response, url)
-          return JoinSavingSessionResponse(True, [])
-        except RequestException as e:
-          _LOGGER.info(e)
-          return JoinSavingSessionResponse(False, e.errors)
-    
-    except TimeoutError:
-      _LOGGER.warning(f'Failed to connect. Timeout of {self._timeout} exceeded.')
-      raise TimeoutException()
+    return await self.__async_join_event(
+      account_id, event_code, backend_redeem_weekend_happy_hour_mutation, "redeem-weekend-happy-hour",
+    )
   
   async def async_join_octoplus_saving_session(self, account_id: str, event_code: str) -> JoinSavingSessionResponse:
     """Join a saving session"""
+    return await self.__async_join_event(
+      account_id, event_code, backend_octoplus_saving_session_join_mutation, "join-saving-session",
+    )
+
+  async def __async_join_event(self, account_id, event_code, query, request_context) -> JoinSavingSessionResponse:
+    if not isinstance(event_code, str) or not event_code.strip() or not event_code.isprintable():
+      return JoinSavingSessionResponse(False, ["An Octopus event code is required"])
+
     await self.async_refresh_token()
+    payload = {
+      "query": query,
+      "variables": {"input": {"accountNumber": account_id, "eventCode": event_code}},
+    }
+    headers = {"Authorization": self._graphql_token, integration_context_header: request_context}
 
     try:
-      request_context = "join-saving-session"
-      client = await self._create_client_session()
-      url = f'{self._backend_base_url}/v1/graphql/'
-      payload = { "query": backend_octoplus_saving_session_join_mutation.format(account_id=account_id, event_code=event_code) }
-      headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as join_response:
-
-        try:
-          await self.__async_read_response__(join_response, url)
-          return JoinSavingSessionResponse(True, [])
-        except RequestException as e:
-          _LOGGER.info(e)
-          return JoinSavingSessionResponse(False, e.errors)
-    
-    except TimeoutError:
-      _LOGGER.warning(f'Failed to connect. Timeout of {self._timeout} exceeded.')
-      raise TimeoutException()
+      await self.__async_post_graphql(self._backend_base_url, payload, headers)
+    except RequestException as error:
+      return JoinSavingSessionResponse(False, error.errors or [str(error)])
+    return JoinSavingSessionResponse(True, [])
     
   async def async_redeem_octoplus_points_into_account_credit(self, account_id: str, points_to_redeem: int) -> RedeemOctoplusPointsResponse:
     """Redeem octoplus points"""
@@ -1635,11 +1625,10 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "redeem-octoplus-points"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       payload = { "query": redeem_octoplus_points_account_credit_mutation.format(account_id=account_id, points=points_to_redeem) }
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as redemption_response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as redemption_response:
         try:
           await self.__async_read_response__(redemption_response, url)
           return RedeemOctoplusPointsResponse(True, [])
@@ -1656,12 +1645,11 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "home-mini-consumption"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
 
       payload = { "query": live_consumption_query.format(device_id=device_id, period_from=period_from.strftime("%Y-%m-%dT%H:%M:%S%z"), period_to=period_to.strftime("%Y-%m-%dT%H:%M:%S%z")) }
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as live_consumption_response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as live_consumption_response:
         response_body = await self.__async_read_response__(live_consumption_response, url)
 
         if (response_body is not None and "data" in response_body and "smartMeterTelemetry" in response_body["data"] and response_body["data"]["smartMeterTelemetry"] is not None and len(response_body["data"]["smartMeterTelemetry"]) > 0):
@@ -1688,14 +1676,13 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "electricity-rates"
-      client = await self._create_client_session()
       auth = aiohttp.BasicAuth(self._api_key, '')
       page = 1
       has_more_rates = True
       while has_more_rates:
         url = f'{self._base_url}/v1/products/{product_code}/electricity-tariffs/{tariff_code}/standard-unit-rates?period_from={period_from.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&period_to={period_to.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&page={page}'
         headers = { integration_context_header: request_context }
-        async with client.get(url, auth=auth, headers=headers) as response:
+        async with self.__async_request("get", url, auth=auth, headers=headers) as response:
           data = await self.__async_read_response__(response, url)
           if data is None:
             return None
@@ -1718,11 +1705,10 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "electricity-rates"
-      client = await self._create_client_session()
       auth = aiohttp.BasicAuth(self._api_key, '')
       url = f'{self._base_url}/v1/products/{product_code}/electricity-tariffs/{tariff_code}/day-unit-rates?period_from={period_from.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&period_to={period_to.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}'
       headers = { integration_context_header: request_context }
-      async with client.get(url, auth=auth, headers=headers) as response:
+      async with self.__async_request("get", url, auth=auth, headers=headers) as response:
         data = await self.__async_read_response__(response, url)
         if data is None:
           return None
@@ -1734,7 +1720,7 @@ class OctopusEnergyApiClient:
               results.append(rate)
 
       url = f'{self._base_url}/v1/products/{product_code}/electricity-tariffs/{tariff_code}/night-unit-rates?period_from={period_from.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&period_to={period_to.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}'
-      async with client.get(url, auth=auth, headers=headers) as response:
+      async with self.__async_request("get", url, auth=auth, headers=headers) as response:
         data = await self.__async_read_response__(response, url)
         if data is None:
           return None
@@ -1764,14 +1750,13 @@ class OctopusEnergyApiClient:
 
         try:
           request_context = "electricity-rates"
-          client = await self._create_client_session()
           auth = aiohttp.BasicAuth(self._api_key, '')
           page = 1
           has_more_rates = True
           while has_more_rates:
             url = f'{rate_link}?period_from={period_from.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&period_to={period_to.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&page={page}'
             headers = { integration_context_header: request_context }
-            async with client.get(url, auth=auth, headers=headers) as response:
+            async with self.__async_request("get", url, auth=auth, headers=headers) as response:
               data = await self.__async_read_response__(response, url)
               if data is None:
                 return None
@@ -1806,7 +1791,6 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "electricity-consumption"
-      client = await self._create_client_session()
       auth = aiohttp.BasicAuth(self._api_key, '')
 
       query_params = []
@@ -1823,7 +1807,7 @@ class OctopusEnergyApiClient:
       
       url = f"{self._base_url}/v1/electricity-meter-points/{mpan}/meters/{serial_number}/consumption{f'?{query_string}' if len(query_string) > 0 else ''}"
       headers = { integration_context_header: request_context }
-      async with client.get(url, auth=auth, headers=headers) as response:
+      async with self.__async_request("get", url, auth=auth, headers=headers) as response:
         
         data = await self.__async_read_response__(response, url)
         if (data is not None and "results" in data):
@@ -1853,11 +1837,10 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "gas-rates"
-      client = await self._create_client_session()
       auth = aiohttp.BasicAuth(self._api_key, '')
       url = f'{self._base_url}/v1/products/{product_code}/gas-tariffs/{tariff_code}/standard-unit-rates?period_from={period_from.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&period_to={period_to.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}'
       headers = { integration_context_header: request_context }
-      async with client.get(url, auth=auth, headers=headers) as response:
+      async with self.__async_request("get", url, auth=auth, headers=headers) as response:
         data = await self.__async_read_response__(response, url)
         if data is None:
           return None
@@ -1875,7 +1858,6 @@ class OctopusEnergyApiClient:
     
     try:
       request_context = "gas-consumption"
-      client = await self._create_client_session()
       auth = aiohttp.BasicAuth(self._api_key, '')
 
       query_params = []
@@ -1892,7 +1874,7 @@ class OctopusEnergyApiClient:
 
       url = f"{self._base_url}/v1/gas-meter-points/{mprn}/meters/{serial_number}/consumption{f'?{query_string}' if len(query_string) > 0 else ''}"
       headers = { integration_context_header: request_context }
-      async with client.get(url, auth=auth, headers=headers) as response:
+      async with self.__async_request("get", url, auth=auth, headers=headers) as response:
         data = await self.__async_read_response__(response, url)
         if (data is not None and "results" in data):
           data = data["results"]
@@ -1943,11 +1925,10 @@ class OctopusEnergyApiClient:
 
       try:
         request_context = "get-product-info"
-        client = await self._create_client_session()
         auth = aiohttp.BasicAuth(self._api_key, '')
         url = f'{self._base_url}/v1/products/{product_code}'
         headers = { integration_context_header: request_context }
-        async with client.get(url, auth=auth, headers=headers) as response:
+        async with self.__async_request("get", url, auth=auth, headers=headers) as response:
           result = await self.__async_read_response__(response, url)
 
           if (result is not None):
@@ -1980,11 +1961,10 @@ class OctopusEnergyApiClient:
     async with self._tariff_link_lock:
       try:
         request_context = "get-product-info"
-        client = await self._create_client_session()
         auth = aiohttp.BasicAuth(self._api_key, '')
         url = f'{self._base_url}/v1/products/{product_code}'
         headers = { integration_context_header: request_context }
-        async with client.get(url, auth=auth, headers=headers) as response:
+        async with self.__async_request("get", url, auth=auth, headers=headers) as response:
           result = await self.__async_read_response__(response, url)
           return result
       except TimeoutError:
@@ -1997,11 +1977,10 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "electricity-standing-charge"
-      client = await self._create_client_session()
       auth = aiohttp.BasicAuth(self._api_key, '')
       url = f'{self._base_url}/v1/products/{product_code}/electricity-tariffs/{tariff_code}/standing-charges?period_from={period_from.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&period_to={period_to.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}'
       headers = { integration_context_header: request_context }
-      async with client.get(url, auth=auth, headers=headers) as response:
+      async with self.__async_request("get", url, auth=auth, headers=headers) as response:
         data = await self.__async_read_response__(response, url)
         if (data is not None and "results" in data and len(data["results"]) > 0):
           result = get_standing_charge(data["results"], tariff_code, self._favour_direct_debit_rates)
@@ -2017,11 +1996,10 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "gas-standing-charge"
-      client = await self._create_client_session()
       auth = aiohttp.BasicAuth(self._api_key, '')
       url = f'{self._base_url}/v1/products/{product_code}/gas-tariffs/{tariff_code}/standing-charges?period_from={period_from.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&period_to={period_to.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}'
       headers = { integration_context_header: request_context }
-      async with client.get(url, auth=auth, headers=headers) as response:
+      async with self.__async_request("get", url, auth=auth, headers=headers) as response:
         data = await self.__async_read_response__(response, url)
         if (data is not None and "results" in data and len(data["results"]) > 0):
           result = get_standing_charge(data["results"], tariff_code, self._favour_direct_debit_rates)
@@ -2037,11 +2015,10 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "intelligent-dispatches"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       payload = { "query": intelligent_dispatches_query.format(account_id=account_id, device_id=device_id) }
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url, accepted_error_codes=['KT-CT-4340'])
         _LOGGER.debug(f'async_get_intelligent_dispatches: {response_body}')
 
@@ -2100,11 +2077,10 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "intelligent-settings"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       payload = { "query": intelligent_settings_query.format(account_id=account_id, device_id=device_id) }
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         _LOGGER.debug(f'async_get_intelligent_settings: {response_body}')
 
@@ -2153,7 +2129,6 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "set-intelligent-target-perc"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       payload = { "query": intelligent_settings_mutation.format(
           device_id=device_id,
@@ -2164,7 +2139,7 @@ class OctopusEnergyApiClient:
       _LOGGER.debug(f'Payload for intelligent settings mutation: {payload}')
 
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         _LOGGER.debug(f'async_update_intelligent_car_target_percentage: {response_body}')
     except TimeoutError:
@@ -2191,7 +2166,6 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "set-intelligent-target-time"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       payload = { "query": intelligent_settings_mutation.format(
           device_id=device_id,
@@ -2200,7 +2174,7 @@ class OctopusEnergyApiClient:
       }
 
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         _LOGGER.debug(f'async_update_intelligent_car_target_time: {response_body}')
     except TimeoutError:
@@ -2221,14 +2195,13 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "set-intelligent-bump"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       payload = { "query": intelligent_turn_on_bump_charge_mutation.format(
         device_id=device_id,
       ) }
 
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         _LOGGER.debug(f'async_turn_on_intelligent_bump_charge: {response_body}')
     except TimeoutError:
@@ -2243,14 +2216,13 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "set-intelligent-bump"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       payload = { "query": intelligent_turn_off_bump_charge_mutation.format(
         device_id=device_id,
       ) }
 
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         _LOGGER.debug(f'async_turn_off_intelligent_bump_charge: {response_body}')
     except TimeoutError:
@@ -2265,14 +2237,13 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "set-intelligent-smart"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       payload = { "query": intelligent_turn_on_smart_charge_mutation.format(
         device_id=device_id,
       ) }
 
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         _LOGGER.debug(f'async_turn_on_intelligent_smart_charge: {response_body}')
     except TimeoutError:
@@ -2287,14 +2258,13 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "set-intelligent-smart"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       payload = { "query": intelligent_turn_off_smart_charge_mutation.format(
         device_id=device_id,
       ) }
 
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         _LOGGER.debug(f'async_turn_off_intelligent_smart_charge: {response_body}')
     except TimeoutError:
@@ -2309,7 +2279,6 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "set-intelligent-charging-duration-capped"
-      client = await self._create_client_session()
       url = f'{self._base_url}/v1/graphql/'
       payload = { "query": intelligent_set_charging_duration_capped_mutation.format(
         device_id=device_id,
@@ -2317,7 +2286,7 @@ class OctopusEnergyApiClient:
       ) }
 
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         _LOGGER.debug(f'async_set_intelligent_charging_duration_capped: {response_body}')
     except TimeoutError:
@@ -2325,90 +2294,48 @@ class OctopusEnergyApiClient:
       raise TimeoutException()
 
   async def async_get_intelligent_devices(self, account_id: str) -> list[IntelligentDevice]:
-    """Get the user's intelligent device"""
+    """Get live intelligent vehicles and chargers with their device-specific properties."""
     await self.async_refresh_token()
+    payload = {"query": intelligent_device_query, "variables": {"accountNumber": account_id}}
+    headers = {"Authorization": f"JWT {self._graphql_token}", integration_context_header: "get-intelligent-device"}
+    response = await self.__async_post_graphql(self._base_url, payload, headers)
+    data = response.get("data") or {}
+    invalid = "Octopus Energy returned invalid intelligent devices"
+    if not isinstance(data, dict):
+      raise RequestException(invalid, [])
 
-    try:
-      request_context = "get-intelligent-device"
-      client = await self._create_client_session()
-      url = f'{self._base_url}/v1/graphql/'
-      payload = { "query": intelligent_device_query.format(account_id=account_id) }
-      headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
-        response_body = await self.__async_read_response__(response, url)
-        _LOGGER.debug(f'async_get_intelligent_device: {response_body}')
+    result = []
+    for device in self.__nullable_graphql_objects(data.get("devices"), invalid):
+      status = device.get("status")
+      if device.get("deviceType") != "ELECTRIC_VEHICLES" or not isinstance(status, dict) or status.get("current") != "LIVE":
+        continue
+      device_type = device.get("__typename")
+      if device_type not in ("SmartFlexVehicle", "SmartFlexChargePoint"):
+        continue
+      is_charger = device_type == "SmartFlexChargePoint"
+      battery_size = None if is_charger else device.get("vehicleBatterySize")
+      charge_power = device.get("chargePointPowerOutput") if is_charger else None
+      try:
+        result.append(IntelligentDevice(
+          device["id"], device["provider"], device.get("make"), device.get("model"),
+          float(battery_size) if battery_size is not None else None,
+          float(charge_power) if charge_power is not None else None,
+          INTELLIGENT_DEVICE_KIND_ELECTRIC_VEHICLE_CHARGERS if is_charger else device["deviceType"],
+        ))
+      except (KeyError, TypeError, ValueError):
+        raise RequestException(invalid, []) from None
+    return result
 
-        result = []
-        if (response_body is not None and "data" in response_body and "devices" in response_body["data"]):
-          devices: list = response_body["data"]["devices"]
-
-          for device in devices:
-            if (device["deviceType"] != "ELECTRIC_VEHICLES" or device["status"]["current"] != "LIVE"):
-              continue
-
-            make = device["make"]
-            model = device["model"]
-            vehicleBatterySizeInKwh = None
-            chargePointPowerInKw = None
-            device_type = device["__typename"]
-            is_charger = device["__typename"] == "SmartFlexChargePoint"
-
-            if device_type == "SmartFlexChargePoint":
-              if "chargePointVariants" in response_body["data"] and response_body["data"]["chargePointVariants"] is not None:
-                for charger in response_body["data"]["chargePointVariants"]:
-                  if charger["make"] == make:
-                    if "models" in charger and charger["models"] is not None:
-                      for charger_model in charger["models"]:
-                        if charger_model["model"] == model:
-                          chargePointPowerInKw = float(charger_model["powerInKw"]) if "powerInKw" in charger_model and charger_model["powerInKw"] is not None else 0
-                          break
-
-                    break
-            elif device_type == "SmartFlexVehicle":
-              if "electricVehicles" in response_body["data"] and response_body["data"]["electricVehicles"] is not None:
-                for charger in response_body["data"]["electricVehicles"]:
-                  if charger["make"] == make:
-                    if "models" in charger and charger["models"] is not None:
-                      for charger_model in charger["models"]:
-                        if charger_model["model"] == model:
-                          vehicleBatterySizeInKwh = float(charger_model["batterySize"]) if "batterySize" in charger_model and charger_model["batterySize"] is not None else 0
-                          break
-
-                    break
-            else:
-              continue
-
-            result.append(IntelligentDevice(
-              device["id"],
-              device["provider"],
-              make,
-              model,
-              vehicleBatterySizeInKwh,
-              chargePointPowerInKw,
-              INTELLIGENT_DEVICE_KIND_ELECTRIC_VEHICLE_CHARGERS if is_charger else device["deviceType"]
-            ))
-
-          return result
-        else:
-          _LOGGER.error("Failed to retrieve intelligent device")
-      
-      return []
-
-    except TimeoutError:
-      _LOGGER.warning(f'Failed to connect. Timeout of {self._timeout} exceeded.')
-      raise TimeoutException()
-  
   async def async_get_wheel_of_fortune_spins(self, account_id: str) -> WheelOfFortuneSpinsResponse:
     """Get the user's wheel of fortune spins"""
     await self.async_refresh_token()
 
     try:
       request_context = "wheel-of-fortune"
-      client = await self._create_client_session()
       url = f'{self._backend_base_url}/v1/graphql/'
       payload = { "query": backend_wheel_of_fortune_query.format(account_id=account_id) }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         _LOGGER.debug(f'async_get_wheel_of_fortune_spins: {response_body}')
 
@@ -2436,11 +2363,10 @@ class OctopusEnergyApiClient:
 
     try:
       request_context = "spin-wheel-of-fortune"
-      client = await self._create_client_session()
       url = f'{self._backend_base_url}/v1/graphql/'
       payload = { "query": backend_wheel_of_fortune_mutation.format(account_id=account_id, fuel_type="ELECTRICITY" if is_electricity == True else "GAS") }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
-      async with client.post(url, json=payload, headers=headers) as response:
+      async with self.__async_request("post", url, json=payload, headers=headers) as response:
         response_body = await self.__async_read_response__(response, url)
         _LOGGER.debug(f'async_spin_wheel_of_fortune: {response_body}')
 
@@ -2528,6 +2454,13 @@ class OctopusEnergyApiClient:
       "end": as_utc(parse_datetime(item["interval_end"]))
     }
 
+  def __reset_graphql_tokens(self, *, include_refresh: bool = False):
+    self._graphql_token = None
+    self._graphql_expiration = None
+    if include_refresh:
+      self._graphql_refresh_token = None
+      self._graphql_refresh_expiration = None
+
   async def __async_read_response__(
     self, response, url, ignore_errors=False, accepted_error_codes=None, *,
     redact_errors=False, not_found_is_empty=True,
@@ -2535,6 +2468,8 @@ class OctopusEnergyApiClient:
     """Decode a successful response and classify upstream failures."""
     request_context = response.request_info.headers.get(integration_context_header, "Unknown")
     status = response.status
+    address = urlsplit(url)
+    is_octopus = address.scheme == "https" and address.hostname in _OCTOPUS_API_HOSTS
 
     if status >= 500:
       raise ServerException(f"Octopus Energy API server error (HTTP {status})")
@@ -2547,11 +2482,10 @@ class OctopusEnergyApiClient:
           text = ""
         if "The request could not be satisfied" in text and "cloudfront" in text.lower():
           raise ServerException("Octopus Energy API server error (HTTP 403)")
-      self._graphql_token = None
-      self._graphql_expiration = None
-      self._graphql_refresh_token = None
-      self._graphql_refresh_expiration = None
-      raise AuthenticationException(f"Octopus Energy authentication failed (HTTP {status})", [])
+      if status == 401 and is_octopus:
+        self.__reset_graphql_tokens(include_refresh=True)
+        raise AuthenticationException("Octopus Energy authentication failed (HTTP 401)", [])
+      raise PermissionException(f"Upstream API denied permission (HTTP {status})", [])
     if status == 404 and not_found_is_empty:
       return None
     if not 200 <= status < 300:
@@ -2561,6 +2495,10 @@ class OctopusEnergyApiClient:
       data = json.loads(await response.text())
     except (ValueError, RecursionError):
       raise RequestException("Octopus Energy API returned invalid JSON", []) from None
+
+    if is_octopus and address.path.rstrip("/").endswith("/graphql") and isinstance(data, dict):
+      if _graphql_error_codes(data) & _TOKEN_EXPIRATION_ERROR_CODES:
+        self.__reset_graphql_tokens()
 
     return process_graphql_response(
       data, url, request_context, ignore_errors, accepted_error_codes or [], redact_errors=redact_errors,

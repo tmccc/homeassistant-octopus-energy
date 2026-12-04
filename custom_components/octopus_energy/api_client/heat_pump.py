@@ -43,12 +43,12 @@ class HeatPumpControllerStatus(BaseModel):
 
 class Controller(BaseModel):
     state: List[str]
-    heatPumpTimezone: str
+    heatPumpTimezone: Optional[str] = None
     connected: bool
 
 
 class ValueAndUnit(BaseModel):
-    value: str
+    value: Optional[str] = None
     unit: str
 
 
@@ -62,11 +62,6 @@ class HeatingFlowTemperature(BaseModel):
     allowableRange: AllowableRange
 
 
-class AllowableRange(BaseModel):
-    minimum: ValueAndUnit
-    maximum: ValueAndUnit
-
-
 class WeatherCompensation(BaseModel):
     enabled: bool
     currentRange: AllowableRange
@@ -76,8 +71,8 @@ class HeatPump(BaseModel):
     serialNumber: Any
     model: str
     hardwareVersion: str
-    maxWaterSetpoint: int
-    minWaterSetpoint: int
+    maxWaterSetpoint: Optional[float] = None
+    minWaterSetpoint: Optional[float] = None
     heatingFlowTemperature: HeatingFlowTemperature
     weatherCompensation: WeatherCompensation
 
@@ -86,7 +81,7 @@ class CurrentOperation(BaseModel):
     mode: str
     setpointInCelsius: Optional[float]
     action: Optional[str]
-    end: str
+    end: Optional[str] = None
 
 
 class SensorConfiguration(BaseModel):

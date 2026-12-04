@@ -80,8 +80,9 @@ class OctopusEnergyHeatPumpWaterHeater(CoordinatorEntity, BaseOctopusEnergyHeatP
     self._is_mocked = is_mocked
     self._end_timestamp = None
 
-    self._attr_min_temp = 40
-    self._attr_max_temp = 60
+    minimum = heat_pump.minWaterSetpoint if heat_pump.minWaterSetpoint is not None else 40
+    maximum = heat_pump.maxWaterSetpoint if heat_pump.maxWaterSetpoint is not None else 60
+    self._attr_min_temp, self._attr_max_temp = (minimum, maximum) if 0 < minimum <= maximum else (40, 60)
 
     # Pass coordinator to base class
     CoordinatorEntity.__init__(self, coordinator)
@@ -107,7 +108,7 @@ class OctopusEnergyHeatPumpWaterHeater(CoordinatorEntity, BaseOctopusEnergyHeatP
   @property
   def unique_id(self):
     """The id of the sensor."""
-    return f"octopus_energy_heat_pump_{self._heat_pump_id}"
+    return f"octopus_energy_heat_pump_{self._heat_pump_id}_{self._zone.configuration.code}"
     
   @property
   def name(self):
@@ -129,12 +130,11 @@ class OctopusEnergyHeatPumpWaterHeater(CoordinatorEntity, BaseOctopusEnergyHeatP
 
       zones: List[Zone] = result.data.heatPumpControllerStatus.zones
       for zone in zones:
-        if zone.telemetry is not None and zone.zone == self._zone.configuration.code and zone.telemetry.mode is not None:
+        if zone.telemetry is not None and zone.zone == self._zone.configuration.code:
 
-          if zone.telemetry.mode in OE_TO_HA_STATE:
-            self._attr_current_operation = OE_TO_HA_STATE[zone.telemetry.mode]
-          else:
-            raise Exception(f"Unexpected heat pump mode detected: {zone.telemetry.mode}")
+          self._attr_current_operation = OE_TO_HA_STATE.get(zone.telemetry.mode)
+          if self._attr_current_operation is None and zone.telemetry.mode is not None:
+            _LOGGER.warning("Unknown water heater mode: %s", zone.telemetry.mode)
 
           self._target_temperature = None
           if zone.telemetry.setpointInCelsius is not None and zone.telemetry.setpointInCelsius > 0:
@@ -160,103 +160,68 @@ class OctopusEnergyHeatPumpWaterHeater(CoordinatorEntity, BaseOctopusEnergyHeatP
 
   async def async_set_operation_mode(self, operation_mode: str):
     """Set new target operation mode."""
+    if operation_mode == STATE_HIGH_DEMAND:
+      await self.async_boost_water_heater(1, 0)
+      return
+
+    zone_mode = self._get_zone_mode(operation_mode)
     try:
-      self._attr_current_operation = operation_mode
-      
-      if OE_TO_HA_STATE["BOOST"] == self._attr_current_operation:
-        self._end_timestamp = utcnow()
-        self._end_timestamp += timedelta(hours=1)
-        await self._client.async_boost_heat_pump_zone(
-          self._account_id,
-          self._heat_pump_id,
-          self._zone.configuration.code,
-          self._end_timestamp,
-          self._target_temperature if self._target_temperature is not None else DEFAULT_BOOST_TEMPERATURE_WATER
-        )
-      else:
-        zone_mode = self.get_zone_mode()
-        await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, zone_mode, None)
+      await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, zone_mode, None)
     except Exception as e:
       if self._is_mocked:
         _LOGGER.warning(f'Suppress async_set_operation_mode error due to mocking mode: {e}')
       else:
         raise
 
+    self._attr_current_operation = operation_mode
+    self._end_timestamp = None
     self.async_write_ha_state()
 
   async def async_turn_on(self):
     """Turn the entity on."""
-    try:
-      self._attr_current_operation = OE_TO_HA_STATE["ON"]
-      await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, 'ON', None)
-    except Exception as e:
-      if self._is_mocked:
-        _LOGGER.warning(f'Suppress async_turn_on error due to mocking mode: {e}')
-      else:
-        raise
-
-    self.async_write_ha_state()
+    await self.async_set_operation_mode(STATE_ELECTRIC)
 
   async def async_turn_off(self):
     """Turn the entity off."""
-    try:
-      self._attr_current_operation = OE_TO_HA_STATE["OFF"]
-      await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, 'OFF', None)
-    except Exception as e:
-      if self._is_mocked:
-        _LOGGER.warning(f'Suppress async_turn_off error due to mocking mode: {e}')
-      else:
-        raise
-
-    self.async_write_ha_state()
+    await self.async_set_operation_mode(STATE_OFF)
 
   async def async_set_temperature(self, **kwargs) -> None:
     """Set new target temperature."""
-
+    target_temperature = kwargs[ATTR_TEMPERATURE]
+    self._validate_target_temperature(target_temperature)
+    zone_mode = self._get_zone_mode(self._attr_current_operation)
+    if zone_mode == "BOOST" and self._end_timestamp is None:
+      raise ServiceValidationError("The end time of the active water heater boost is unknown")
     try:
-      self._target_temperature = kwargs[ATTR_TEMPERATURE]
-      if OE_TO_HA_STATE["BOOST"] == self._attr_current_operation:
-        await self._client.async_boost_heat_pump_zone(self._account_id, self._heat_pump_id, self._zone.configuration.code, self._end_timestamp, self._target_temperature)
+      if zone_mode == "BOOST":
+        await self._client.async_boost_heat_pump_zone(self._account_id, self._heat_pump_id, self._zone.configuration.code, self._end_timestamp, target_temperature)
       else:
-        zone_mode = self.get_zone_mode()
-        await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, zone_mode, self._target_temperature)
+        await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, zone_mode, target_temperature)
     except Exception as e:
       if self._is_mocked:
         _LOGGER.warning(f'Suppress async_set_temperature error due to mocking mode: {e}')
       else:
         raise
 
+    self._target_temperature = target_temperature
     self.async_write_ha_state()
 
   @callback
   async def async_boost_water_heater(self, hours: int, minutes: int, target_temperature: float | None = None):
     """Boost the water heater"""
 
-    if target_temperature is not None:
-      if target_temperature < self._attr_min_temp or target_temperature > self._attr_max_temp:
-        raise ServiceValidationError(
-          translation_domain=DOMAIN,
-          translation_key="invalid_target_temperature",
-          translation_placeholders={ 
-            "min_temperature": self._attr_min_temp,
-            "max_temperature": self._attr_max_temp
-          },
-        )
-
-    self._end_timestamp = utcnow()
-    self._end_timestamp += timedelta(hours=hours, minutes=minutes)
-    self._attr_current_operation = OE_TO_HA_STATE["BOOST"]
-
+    end_timestamp = utcnow() + timedelta(hours=hours, minutes=minutes)
     boost_temperature = target_temperature if target_temperature is not None else self._target_temperature
     if boost_temperature is None:
-      boost_temperature = DEFAULT_BOOST_TEMPERATURE_WATER
+      boost_temperature = min(self._attr_max_temp, max(self._attr_min_temp, DEFAULT_BOOST_TEMPERATURE_WATER))
+    self._validate_target_temperature(boost_temperature)
 
     try:
       await self._client.async_boost_heat_pump_zone(
         self._account_id,
         self._heat_pump_id,
         self._zone.configuration.code,
-        self._end_timestamp,
+        end_timestamp,
         boost_temperature
       )
     except Exception as e:
@@ -265,10 +230,23 @@ class OctopusEnergyHeatPumpWaterHeater(CoordinatorEntity, BaseOctopusEnergyHeatP
       else:
         raise
 
+    self._end_timestamp = end_timestamp
+    self._attr_current_operation = STATE_HIGH_DEMAND
     self.async_write_ha_state()
 
-  def get_zone_mode(self):
-    if self._attr_current_operation in HA_TO_OE_STATE:
-      return HA_TO_OE_STATE[self._attr_current_operation]
-    else:
-      raise Exception(f"Unexpected heat pump mode detected: {self._attr_current_operation}")
+  def _validate_target_temperature(self, target_temperature: float) -> None:
+    if not self._attr_min_temp <= target_temperature <= self._attr_max_temp:
+      raise ServiceValidationError(
+        translation_domain=DOMAIN,
+        translation_key="invalid_target_temperature",
+        translation_placeholders={
+          "min_temperature": self._attr_min_temp,
+          "max_temperature": self._attr_max_temp,
+        },
+      )
+
+  @staticmethod
+  def _get_zone_mode(operation_mode):
+    if operation_mode not in HA_TO_OE_STATE:
+      raise ServiceValidationError("The water heater operation mode is unknown")
+    return HA_TO_OE_STATE[operation_mode]

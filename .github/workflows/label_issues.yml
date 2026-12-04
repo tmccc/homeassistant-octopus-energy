@@ -6,6 +6,7 @@ on:
 
 jobs:
   label:
+    if: ${{ github.repository_owner == 'BottlecapDave' }}
     runs-on: ubuntu-latest
     permissions:
       issues: write

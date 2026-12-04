@@ -25,7 +25,8 @@ from ..const import (
   REFRESH_RATE_IN_MINUTES_OCTOPLUS_POWER_DOWN,
 )
 
-from ..api_client import ApiException, OctopusEnergyApiClient
+from ..api_client import ApiException, OctopusEnergyApiClient, RequestException
+from ..api_client.free_electricity_sessions import FreeElectricitySession
 from ..api_client.saving_sessions import SavingSession
 from . import BaseCoordinatorResult
 
@@ -35,16 +36,17 @@ class PowerUpDownSessionsCoordinatorResult(BaseCoordinatorResult):
   available_power_down_events: list[SavingSession]
   joined_power_down_events: list[SavingSession]
   available_power_up_events: list[SavingSession]
-  joined_power_up_events: list[SavingSession]
+  joined_power_up_events: list[SavingSession | FreeElectricitySession]
   weekend_happy_hours: int
 
-  def __init__(self, last_evaluated: datetime, request_attempts: int, available_power_down_events: list[SavingSession], joined_power_down_events: list[SavingSession], available_power_up_events: list[SavingSession], joined_power_up_events: list[SavingSession], weekend_happy_hours: int = 0, last_error: Exception | None = None):
+  def __init__(self, last_evaluated: datetime, request_attempts: int, available_power_down_events: list[SavingSession], joined_power_down_events: list[SavingSession], available_power_up_events: list[SavingSession], joined_power_up_events: list[SavingSession | FreeElectricitySession], weekend_happy_hours: int = 0, last_error: Exception | None = None, *, free_electricity_events: list[FreeElectricitySession] | None = None):
     super().__init__(last_evaluated, request_attempts, REFRESH_RATE_IN_MINUTES_OCTOPLUS_POWER_DOWN, None, last_error)
     self.available_power_down_events = available_power_down_events
     self.joined_power_down_events = joined_power_down_events
     self.available_power_up_events = available_power_up_events
     self.joined_power_up_events = joined_power_up_events
     self.weekend_happy_hours = weekend_happy_hours
+    self.free_electricity_events = free_electricity_events if free_electricity_events is not None else []
 
 def filter_available_events(current: datetime, available_events: list[SavingSession], joined_events: list[SavingSession], regionId: str | None) -> list[SavingSession]:
   filtered_events = []
@@ -66,20 +68,34 @@ def filter_available_events(current: datetime, available_events: list[SavingSess
 
   return filtered_events
 
-def get_start(event: SavingSession):
+def get_start(event: SavingSession | FreeElectricitySession):
   return event.start
 
 async def async_refresh_power_up_down_sessions(
     current: datetime,
     client: OctopusEnergyApiClient,
     account_id: str,
-    existing_power_down_sessions_result: PowerUpDownSessionsCoordinatorResult,
+    existing_power_down_sessions_result: PowerUpDownSessionsCoordinatorResult | None,
     fire_event: Callable[[str, "dict[str, Any]"], None],
+    *,
+    force: bool = False,
 ) -> PowerUpDownSessionsCoordinatorResult:
-  if existing_power_down_sessions_result is None or current >= existing_power_down_sessions_result.next_refresh:
+  if force or existing_power_down_sessions_result is None or current >= existing_power_down_sessions_result.next_refresh:
     try:
       result = await client.async_get_saving_sessions(account_id)
-      free_electricity_result = await client.async_get_free_electricity_sessions(account_id)
+      if result is None:
+        raise RequestException("Failed to retrieve Octoplus sessions", [])
+
+      try:
+        free_electricity_result = await client.async_get_free_electricity_sessions(account_id)
+        free_electricity_events = free_electricity_result.data if free_electricity_result is not None else None
+      except Exception:
+        # The optional feed can also fail while parsing malformed provider data.
+        free_electricity_events = None
+      if free_electricity_events is None:
+        _LOGGER.warning("Free electricity feed unavailable; keeping the last known free electricity sessions")
+        free_electricity_events = existing_power_down_sessions_result.free_electricity_events if existing_power_down_sessions_result is not None else []
+
       available_power_down_events = filter_available_events(current, result.available_power_down_events, result.joined_power_down_events, result.region_id)
       available_power_up_events = filter_available_events(current, result.available_power_up_events, result.joined_power_up_events, result.region_id)
 
@@ -168,10 +184,7 @@ async def async_refresh_power_up_down_sessions(
       })
 
       # Power up sessions appear to be auto-joined when they're applicable
-      combined_joined_power_up_events = []
-      combined_joined_power_up_events.extend(free_electricity_result.data)
-      combined_joined_power_up_events.extend(result.joined_power_up_events)
-      combined_joined_power_up_events.sort(key=get_start)
+      combined_joined_power_up_events = sorted([*free_electricity_events, *result.joined_power_up_events], key=get_start)
       for available_event in combined_joined_power_up_events:
         is_new = True
 
@@ -230,7 +243,10 @@ async def async_refresh_power_up_down_sessions(
         }, combined_joined_power_up_events)),
       })
 
-      return PowerUpDownSessionsCoordinatorResult(current, 1, available_power_down_events, result.joined_power_down_events, available_power_up_events, combined_joined_power_up_events, result.weekend_happy_hours)
+      return PowerUpDownSessionsCoordinatorResult(
+        current, 1, available_power_down_events, result.joined_power_down_events, available_power_up_events,
+        combined_joined_power_up_events, result.weekend_happy_hours, free_electricity_events=free_electricity_events,
+      )
     except Exception as e:
       if isinstance(e, ApiException) == False:
         raise
@@ -245,7 +261,8 @@ async def async_refresh_power_up_down_sessions(
           existing_power_down_sessions_result.available_power_up_events,
           existing_power_down_sessions_result.joined_power_up_events,
           existing_power_down_sessions_result.weekend_happy_hours,
-          last_error=e
+          last_error=e,
+          free_electricity_events=existing_power_down_sessions_result.free_electricity_events,
         )
 
         if (result.request_attempts == 2):
@@ -274,23 +291,24 @@ async def async_setup_power_up_down_coordinators(hass, account_id: str):
     """Fetch data from API endpoint."""
     # Only get data every half hour or if we don't have any data
     current = now()
-    client: OctopusEnergyApiClient = hass.data[DOMAIN][account_id][DATA_CLIENT]
-    force_update = hass.data[DOMAIN][account_id][DATA_POWER_UP_DOWN_FORCE_UPDATE] if DATA_POWER_UP_DOWN_FORCE_UPDATE in hass.data[DOMAIN][account_id] else False
-    previous_result = hass.data[DOMAIN][account_id][DATA_POWER_UP_DOWN_SESSIONS] if DATA_POWER_UP_DOWN_SESSIONS in hass.data[DOMAIN][account_id] else None
-
+    account_data = hass.data[DOMAIN][account_id]
+    client: OctopusEnergyApiClient = account_data[DATA_CLIENT]
+    force_update = account_data.pop(DATA_POWER_UP_DOWN_FORCE_UPDATE, False)
+    previous_result = account_data.get(DATA_POWER_UP_DOWN_SESSIONS)
+    pending_events = []
     result = await async_refresh_power_up_down_sessions(
       current,
       client,
       account_id,
-      previous_result if force_update == False else None,
-      hass.bus.async_fire
+      previous_result,
+      lambda event, data: pending_events.append((event, data)),
+      force=force_update,
     )
 
-    if result != previous_result:
-      hass.data[DOMAIN][account_id][DATA_POWER_UP_DOWN_FORCE_UPDATE] = False
-
-    hass.data[DOMAIN][account_id][DATA_POWER_UP_DOWN_SESSIONS] = result
-    return hass.data[DOMAIN][account_id][DATA_POWER_UP_DOWN_SESSIONS]
+    account_data[DATA_POWER_UP_DOWN_SESSIONS] = result
+    for event, data in pending_events:
+      hass.bus.async_fire(event, data)
+    return result
 
   hass.data[DOMAIN][account_id][DATA_POWER_UP_DOWN_COORDINATOR] = DataUpdateCoordinator(
     hass,

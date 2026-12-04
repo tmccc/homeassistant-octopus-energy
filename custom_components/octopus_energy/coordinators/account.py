@@ -10,6 +10,9 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.helpers import issue_registry as ir
 
 from ..const import (
+  CONFIG_ACCOUNT_ID,
+  CONFIG_KIND,
+  CONFIG_KIND_ACCOUNT,
   COORDINATOR_REFRESH_IN_SECONDS,
   DOMAIN,
 
@@ -72,6 +75,10 @@ def raise_invalid_api_key(hass, account_id: str):
     translation_key="invalid_api_key",
     translation_placeholders={ "account_id": account_id },
   )
+  for entry in hass.config_entries.async_entries(DOMAIN, include_ignore=False):
+    if entry.data.get(CONFIG_KIND) == CONFIG_KIND_ACCOUNT and entry.data.get(CONFIG_ACCOUNT_ID) == account_id:
+      entry.async_start_reauth(hass)
+      break
 
 def raise_meter_added(hass, account_id: str, mprn_mpan: str, serial_number: str, is_electricity: bool):
   ir.async_create_issue(

@@ -271,9 +271,13 @@ Retrieve the intelligent dispatch history which was active for a given point in 
 
 ### octopus_energy.purge_invalid_external_statistic_ids
 
+This action requires a Home Assistant administrator.
+
 For removing all external statistics that are associated with meters that don't have an active tariff. This is useful if you've been using the integration and obtained new smart meters.
 
 ### octopus_energy.clear_all_cache_files
+
+This action requires a Home Assistant administrator.
 
 Removes all cache files that the integration has stored on disk (e.g. account, tariff and intelligent device caches), forcing the affected data to be reloaded from the API. This is useful if you suspect cached data has become stale or corrupted.
 

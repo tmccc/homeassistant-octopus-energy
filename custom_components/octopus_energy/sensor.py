@@ -84,6 +84,7 @@ from .intelligent import get_intelligent_features
 from .intelligent.charge_cap_hours import OctopusEnergyIntelligentChargeCapHours
 
 from .utils.debug_overrides import async_get_account_debug_override, async_get_meter_debug_override
+from .utils.entity_services import async_entity_method
 
 from .coordinators.current_consumption import async_create_current_consumption_coordinator
 from .coordinators.gas_rates import async_setup_gas_rates_coordinator
@@ -187,12 +188,12 @@ async def async_setup_entry(hass, entry, async_add_entities):
       vol.All(
         cv.make_entity_service_schema(
           {
-            vol.Optional("start_time"): str,
+            vol.Required("start_date"): str,
           },
           extra=vol.ALLOW_EXTRA,
         ),
       ),
-      "async_refresh_previous_consumption_data"
+      async_entity_method("async_refresh_previous_consumption_data")
     )
 
     platform.async_register_entity_service(
@@ -203,7 +204,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
           extra=vol.ALLOW_EXTRA,
         ),
       ),
-      "async_spin_wheel",
+      async_entity_method("async_spin_wheel"),
       supports_response=SupportsResponse.OPTIONAL
     )
 
@@ -221,7 +222,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
             extra=vol.ALLOW_EXTRA,
           ),
         ),
-        "async_redeem_points_into_account_credit",
+        async_entity_method("async_redeem_points_into_account_credit"),
         # supports_response=SupportsResponse.OPTIONAL
       )
   elif config[CONFIG_KIND] == CONFIG_KIND_COST_TRACKER:
@@ -238,7 +239,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
           extra=vol.ALLOW_EXTRA,
         ),
       ),
-      "async_update_cost_tracker_config"
+      async_entity_method("async_update_cost_tracker_config")
     )
 
     platform.async_register_entity_service(
@@ -249,7 +250,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
           extra=vol.ALLOW_EXTRA,
         ),
       ),
-      "async_reset_cost_tracker"
+      async_entity_method("async_reset_cost_tracker")
     )
 
     platform.async_register_entity_service(
@@ -388,6 +389,7 @@ async def async_setup_default_sensors(hass: HomeAssistant, config, async_add_ent
           entities.append(OctopusEnergyElectricityCurrentStandingChargeDataLastRetrieved(hass, electricity_standing_charges_coordinator, meter, point))
 
           debug_override = await async_get_meter_debug_override(hass, mpan, serial_number)
+          mock_baseline = account_debug_override.mock_power_down_baseline if account_debug_override is not None else False
           intelligent_rate_mode = (config[CONFIG_MAIN_INTELLIGENT_SETTINGS][CONFIG_MAIN_INTELLIGENT_RATE_MODE] 
                                    if CONFIG_MAIN_INTELLIGENT_SETTINGS in config and CONFIG_MAIN_INTELLIGENT_RATE_MODE in config[CONFIG_MAIN_INTELLIGENT_SETTINGS] 
                                    else CONFIG_MAIN_INTELLIGENT_RATE_MODE_PLANNED_AND_STARTED_DISPATCHES)
@@ -404,17 +406,17 @@ async def async_setup_default_sensors(hass: HomeAssistant, config, async_add_ent
           )
           entities.append(OctopusEnergyPreviousAccumulativeElectricityConsumption(hass, client, previous_consumption_coordinator, account_id, meter, point))
           entities.append(OctopusEnergyPreviousAccumulativeElectricityCost(hass, previous_consumption_coordinator, meter, point))
-          entities.append(OctopusEnergyPowerDownBaseline(hass, power_up_down_coordinator, previous_consumption_coordinator, meter, point, account_debug_override.mock_power_down_baseline if debug_override is not None else False))
+          entities.append(OctopusEnergyPowerDownBaseline(hass, power_up_down_coordinator, previous_consumption_coordinator, meter, point, mock_baseline))
           entities.append(OctopusEnergyElectricityPreviousConsumptionAndRatesDataLastRetrieved(hass, previous_consumption_coordinator, meter, point))
 
           if legacy_saving_sessions_free_electricity_present:
-            entities.append(OctopusEnergySavingSessionBaseline(hass, power_up_down_coordinator, previous_consumption_coordinator, meter, point, account_debug_override.mock_power_down_baseline if debug_override is not None else False))
+            entities.append(OctopusEnergySavingSessionBaseline(hass, power_up_down_coordinator, previous_consumption_coordinator, meter, point, mock_baseline))
 
           if octoplus_enrolled:
             if legacy_saving_sessions_free_electricity_present:
-              entities.append(OctopusEnergyFreeElectricitySessionBaseline(hass, power_up_down_coordinator, previous_consumption_coordinator, meter, point, account_debug_override.mock_power_down_baseline if debug_override is not None else False))
+              entities.append(OctopusEnergyFreeElectricitySessionBaseline(hass, power_up_down_coordinator, previous_consumption_coordinator, meter, point, mock_baseline))
 
-            entities.append(OctopusEnergyPowerUpBaseline(hass, power_up_down_coordinator, previous_consumption_coordinator, meter, point, account_debug_override.mock_power_down_baseline if debug_override is not None else False))
+            entities.append(OctopusEnergyPowerUpBaseline(hass, power_up_down_coordinator, previous_consumption_coordinator, meter, point, mock_baseline))
           
           # Create a peak override for each available peak type for our tariff
           total_unique_rates = await get_unique_electricity_rates(hass, client, electricity_tariff if debug_override is None or debug_override.tariff is None else debug_override.tariff)

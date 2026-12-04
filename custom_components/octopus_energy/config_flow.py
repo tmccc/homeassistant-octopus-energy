@@ -13,7 +13,7 @@ from homeassistant.helpers.typing import DiscoveryInfoType
 
 from .coordinators.account import AccountCoordinatorResult
 from .config.cost_tracker import build_cost_tracker_unique_id, validate_cost_tracker_config
-from .config.main import async_validate_main_config
+from .config.main import async_validate_account_credentials, async_validate_main_config
 from .const import (
   CONFIG_COST_TRACKER_DISCOVERY_ACCOUNT_ID,
   CONFIG_COST_TRACKER_DISCOVERY_NAME,
@@ -133,13 +133,15 @@ def get_account_ids(hass):
 
     return account_ids
 
+FORK_DOCS = "https://github.com/tmccc/homeassistant-octopus-energy/blob/local/octopus-customer/_docs"
+
 description_placeholders = {
-  "setup_account_docs_url": "https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/setup/account",
+  "setup_account_docs_url": f"{FORK_DOCS}/setup/account.md",
   "octopus_energy_dashboard_url": "https://octopus.energy/dashboard",
   "octopus_energy_api_access_url": "https://octopus.energy/dashboard/new/accounts/personal-details/api-access",
   "home_mini_url": "https://octopus.energy/home-mini",
-  "setup_cost_tracker_docs_url": "https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/setup/cost_tracker",
-  "setup_tariff_comparison_docs_url": "https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/setup/tariff_comparison",
+  "setup_cost_tracker_docs_url": f"{FORK_DOCS}/setup/cost_tracker.md",
+  "setup_tariff_comparison_docs_url": f"{FORK_DOCS}/setup/tariff_comparison.md",
 }
 
 class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN): 
@@ -280,8 +282,7 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
     if user_input is not None:
       config.update(user_input)
 
-    account_ids = []
-    errors = await async_validate_main_config(config, account_ids)
+    errors = await async_validate_main_config(config) if user_input is not None else {}
 
     if len(errors) < 1 and user_input is not None:
       return self.async_update_and_abort(
@@ -298,12 +299,33 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
       description_placeholders=description_placeholders,
       errors=errors
     )
+
+  async def async_step_reauth(self, entry_data):
+    return await self.async_step_reauth_confirm()
+
+  async def async_step_reauth_confirm(self, user_input=None):
+    entry = self._get_reauth_entry()
+    errors = {}
+    if user_input is not None:
+      key = user_input[CONFIG_MAIN_API_KEY]
+      error = await async_validate_account_credentials(entry.data[CONFIG_ACCOUNT_ID], key)
+      if error is None:
+        return self.async_update_reload_and_abort(entry, data_updates={CONFIG_MAIN_API_KEY: key})
+      errors[CONFIG_MAIN_API_KEY] = error
+    return self.async_show_form(
+      step_id="reauth_confirm",
+      data_schema=vol.Schema({vol.Required(CONFIG_MAIN_API_KEY): selector.TextSelector(
+        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD),
+      )}),
+      errors=errors,
+      description_placeholders=description_placeholders,
+    )
   
   async def __async_setup_cost_tracker_schema__(self, account_id: str, include_target_entity_id = True):
 
-    account_info: AccountCoordinatorResult = self.hass.data[DOMAIN][account_id][DATA_ACCOUNT] if account_id is not None and account_id in self.hass.data[DOMAIN] else None
+    account_info: AccountCoordinatorResult = self.hass.data.get(DOMAIN, {}).get(account_id, {}).get(DATA_ACCOUNT)
     if (account_info is None):
-      return self.async_abort(reason="account_not_found")
+      return None
 
     now = utcnow()
     meters = get_electricity_meters(account_info.account, now)
@@ -350,7 +372,7 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
     if user_input is not None and self._target_entity_id is not None:
       user_input[CONFIG_COST_TRACKER_TARGET_ENTITY_ID] = self._target_entity_id
 
-    account_info: AccountCoordinatorResult = self.hass.data[DOMAIN][account_id][DATA_ACCOUNT]
+    account_info: AccountCoordinatorResult = self.hass.data.get(DOMAIN, {}).get(account_id, {}).get(DATA_ACCOUNT)
     if (account_info is None):
       return self.async_abort(reason="account_not_found")
 
@@ -384,6 +406,8 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
       self._account_id,
       include_target_entity_id=self._target_entity_id is None
     )
+    if data_schema is None:
+      return self.async_abort(reason="account_not_found")
     return self.async_show_form(
       step_id="cost_tracker",
       data_schema=self.add_suggested_values_to_schema(
@@ -404,7 +428,7 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
     target_entity_id = config[CONFIG_COST_TRACKER_TARGET_ENTITY_ID]
 
     account_id = config[CONFIG_ACCOUNT_ID]
-    account_info: AccountCoordinatorResult = self.hass.data[DOMAIN][account_id][DATA_ACCOUNT]
+    account_info: AccountCoordinatorResult = self.hass.data.get(DOMAIN, {}).get(account_id, {}).get(DATA_ACCOUNT)
     if (account_info is None):
       return self.async_abort(reason="account_not_found")
     
@@ -426,6 +450,8 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
       account_id,
       include_target_entity_id=False
     )
+    if data_schema is None:
+      return self.async_abort(reason="account_not_found")
     return self.async_show_form(
       step_id="reconfigure_cost_tracker",
       data_schema=self.add_suggested_values_to_schema(
@@ -441,9 +467,9 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
   
   async def __async_setup_tariff_comparison_schema__(self, account_id: str):
 
-    account_info: AccountCoordinatorResult = self.hass.data[DOMAIN][account_id][DATA_ACCOUNT] if account_id is not None and account_id in self.hass.data[DOMAIN] else None
+    account_info: AccountCoordinatorResult = self.hass.data.get(DOMAIN, {}).get(account_id, {}).get(DATA_ACCOUNT)
     if (account_info is None):
-      return self.async_abort(reason="account_not_found")
+      return None
 
     now = utcnow()
     meters = get_all_meters(account_info.account, now)
@@ -472,7 +498,7 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
     """Setup a target based on the provided user input"""
     account_id = self._account_id
 
-    account_info: AccountCoordinatorResult = self.hass.data[DOMAIN][account_id][DATA_ACCOUNT]
+    account_info: AccountCoordinatorResult = self.hass.data.get(DOMAIN, {}).get(account_id, {}).get(DATA_ACCOUNT)
     if (account_info is None):
       return self.async_abort(reason="account_not_found")
 
@@ -489,6 +515,8 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
 
     # Reshow our form with raised logins
     data_schema = await self.__async_setup_tariff_comparison_schema__(self._account_id)
+    if data_schema is None:
+      return self.async_abort(reason="account_not_found")
     return self.async_show_form(
       step_id="tariff_comparison",
       data_schema=self.add_suggested_values_to_schema(
@@ -505,7 +533,7 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
     config.update(self._get_reconfigure_entry().data)
 
     account_id = config[CONFIG_ACCOUNT_ID]
-    account_info: AccountCoordinatorResult = self.hass.data[DOMAIN][account_id][DATA_ACCOUNT]
+    account_info: AccountCoordinatorResult = self.hass.data.get(DOMAIN, {}).get(account_id, {}).get(DATA_ACCOUNT)
     if (account_info is None):
       return self.async_abort(reason="account_not_found")
     
@@ -524,6 +552,8 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
 
     # Reshow our form with raised logins
     data_schema = await self.__async_setup_tariff_comparison_schema__(account_id)
+    if data_schema is None:
+      return self.async_abort(reason="account_not_found")
     return self.async_show_form(
       step_id="reconfigure_tariff_comparison",
       data_schema=self.add_suggested_values_to_schema(

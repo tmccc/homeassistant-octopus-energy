@@ -2,10 +2,6 @@ import logging
 from datetime import timedelta
 import math
 
-from homeassistant.const import (
-    STATE_UNAVAILABLE,
-    STATE_UNKNOWN,
-)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity import generate_entity_id
@@ -19,7 +15,7 @@ from homeassistant.components.sensor import (
 from ..const import DOMAIN, REFRESH_RATE_IN_MINUTES_OCTOPLUS_POINTS
 from ..utils.requests import calculate_next_refresh
 from ..api_client import ApiException, OctopusEnergyApiClient
-from ..utils.attributes import dict_to_typed_dict
+from ..utils.attributes import dict_to_typed_dict, restore_integer_state
 from .base import OctopusEnergyOctoplusSensor
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,7 +65,7 @@ class OctopusEnergyOctoplusPoints(OctopusEnergyOctoplusSensor, RestoreSensor):
     return SensorStateClass.TOTAL
 
   @property
-  def state(self):
+  def native_value(self):
     return self._state
   
   async def async_update(self):
@@ -84,10 +80,9 @@ class OctopusEnergyOctoplusPoints(OctopusEnergyOctoplusSensor, RestoreSensor):
     # If not None, we got an initial value.
     await super().async_added_to_hass()
     state = await self.async_get_last_state()
-    last_sensor_state = await self.async_get_last_sensor_data()
-    
-    if state is not None and last_sensor_state is not None and self._state is None:
-      self._state = None if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) else last_sensor_state.native_value
+
+    if state is not None and self._state is None:
+      self._state = restore_integer_state(state.state)
       self._attributes = dict_to_typed_dict(state.attributes)
     
       _LOGGER.debug(f'Restored OctopusEnergyOctoplusPoints state: {self._state}')
@@ -111,8 +106,9 @@ class OctopusEnergyOctoplusPoints(OctopusEnergyOctoplusSensor, RestoreSensor):
       )
 
     result = await self._client.async_redeem_octoplus_points_into_account_credit(self._account_id, points_to_redeem)
-    if result.is_successful:
-      await self.async_refresh_points()
+    if not result.is_successful:
+      raise ServiceValidationError((result.errors or ["Octopus could not redeem the points"])[0])
+    await self.async_refresh_points()
 
   async def async_refresh_points(self):
     now = utcnow()

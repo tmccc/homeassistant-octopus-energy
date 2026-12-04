@@ -124,7 +124,7 @@ class OctopusEnergyHeatPumpZone(CoordinatorEntity, BaseOctopusEnergyHeatPumpSens
 
       zones: List[Zone] = result.data.heatPumpControllerStatus.zones
       for zone in zones:
-        if zone.telemetry is not None and zone.zone == self._zone.configuration.code and zone.telemetry.mode is not None:
+        if zone.telemetry is not None and zone.zone == self._zone.configuration.code:
 
           if zone.telemetry.mode == "ON":
             self._attr_hvac_mode = HVACMode.HEAT
@@ -139,7 +139,10 @@ class OctopusEnergyHeatPumpZone(CoordinatorEntity, BaseOctopusEnergyHeatPumpSens
             self._attr_hvac_mode = HVACMode.AUTO
             self._attr_preset_mode = PRESET_BOOST
           else:
-            raise Exception(f"Unexpected heat pump mode detected: {zone.telemetry.mode}")
+            if zone.telemetry.mode is not None:
+              _LOGGER.warning("Unknown heat pump mode: %s", zone.telemetry.mode)
+            self._attr_hvac_mode = None
+            self._attr_preset_mode = None
 
           self._attr_hvac_action = HVACAction.HEATING if zone.telemetry.relaySwitchedOn else HVACAction.IDLE
 
@@ -167,10 +170,8 @@ class OctopusEnergyHeatPumpZone(CoordinatorEntity, BaseOctopusEnergyHeatPumpSens
 
   async def async_set_hvac_mode(self, hvac_mode):
     """Set new target hvac mode."""
+    zone_mode = self._get_zone_mode(hvac_mode, PRESET_NONE)
     try:
-      self._attr_hvac_mode = hvac_mode
-      self._attr_preset_mode = PRESET_NONE
-      zone_mode = self.get_zone_mode()
       await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, zone_mode, None)
     except Exception as e:
       if self._is_mocked:
@@ -178,89 +179,62 @@ class OctopusEnergyHeatPumpZone(CoordinatorEntity, BaseOctopusEnergyHeatPumpSens
       else:
         raise
 
+    self._attr_hvac_mode = hvac_mode
+    self._attr_preset_mode = PRESET_NONE
+    self._end_timestamp = None
     self.async_write_ha_state()
 
   async def async_turn_on(self):
     """Turn the entity on."""
-    try:
-      self._attr_hvac_mode = HVACMode.HEAT
-      self._attr_preset_mode = PRESET_NONE
-      await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, 'ON', None)
-    except Exception as e:
-      if self._is_mocked:
-        _LOGGER.warning(f'Suppress async_turn_on error due to mocking mode: {e}')
-      else:
-        raise
-
-    self.async_write_ha_state()
+    await self.async_set_hvac_mode(HVACMode.HEAT)
 
   async def async_turn_off(self):
     """Turn the entity off."""
-    try:
-      self._attr_hvac_mode = HVACMode.OFF
-      self._attr_preset_mode = PRESET_NONE
-      await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, 'OFF', None)
-    except Exception as e:
-      if self._is_mocked:
-        _LOGGER.warning(f'Suppress async_turn_off error due to mocking mode: {e}')
-      else:
-        raise
-
-    self.async_write_ha_state()
+    await self.async_set_hvac_mode(HVACMode.OFF)
 
   async def async_set_preset_mode(self, preset_mode):
     """Set new target preset mode."""
+    if preset_mode == PRESET_BOOST:
+      await self.async_boost_heat_pump_zone(1, 0)
+      return
+
+    zone_mode = self._get_zone_mode(self._attr_hvac_mode, preset_mode)
     try:
-      self._attr_preset_mode = preset_mode
-      
-      if self._attr_preset_mode == PRESET_BOOST:
-        self._end_timestamp = utcnow()
-        self._end_timestamp += timedelta(hours=1)
-
-        boost_temperature = self._target_temperature
-        if boost_temperature is None:
-          boost_temperature = DEFAULT_BOOST_TEMPERATURE_WATER if self._zone.configuration.zoneType == "WATER" else DEFAULT_BOOST_TEMPERATURE_HEAT
-
-        await self._client.async_boost_heat_pump_zone(
-          self._account_id,
-          self._heat_pump_id,
-          self._zone.configuration.code,
-          self._end_timestamp,
-          boost_temperature
-        )
-      else:
-        zone_mode = self.get_zone_mode()
-        await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, zone_mode, None)
+      await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, zone_mode, None)
     except Exception as e:
       if self._is_mocked:
         _LOGGER.warning(f'Suppress async_set_preset_mode error due to mocking mode: {e}')
       else:
         raise
-    
+    self._attr_preset_mode = preset_mode
+    self._end_timestamp = None
     self.async_write_ha_state()
 
   async def async_set_temperature(self, **kwargs) -> None:
     """Set new target temperature."""
-
+    target_temperature = kwargs[ATTR_TEMPERATURE]
+    requested_mode = kwargs.get(ATTR_HVAC_MODE)
+    hvac_mode = requested_mode if requested_mode is not None else self._attr_hvac_mode
+    preset_mode = PRESET_NONE if requested_mode is not None else self._attr_preset_mode
+    zone_mode = self._get_zone_mode(hvac_mode, preset_mode)
+    if zone_mode == "BOOST" and self._end_timestamp is None:
+      raise ServiceValidationError("The end time of the active heat pump boost is unknown")
     try:
-      self._target_temperature = kwargs[ATTR_TEMPERATURE]
-
-      hvac_mode = kwargs.get(ATTR_HVAC_MODE)
-      if hvac_mode is not None:
-        self._attr_hvac_mode = hvac_mode
-        self._attr_preset_mode = PRESET_NONE
-
-      if self._attr_preset_mode == PRESET_BOOST:
-        await self._client.async_boost_heat_pump_zone(self._account_id, self._heat_pump_id, self._zone.configuration.code, self._end_timestamp, self._target_temperature)
+      if zone_mode == "BOOST":
+        await self._client.async_boost_heat_pump_zone(self._account_id, self._heat_pump_id, self._zone.configuration.code, self._end_timestamp, target_temperature)
       else:
-        zone_mode = self.get_zone_mode()
-        await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, zone_mode, self._target_temperature)
+        await self._client.async_set_heat_pump_zone_mode(self._account_id, self._heat_pump_id, self._zone.configuration.code, zone_mode, target_temperature)
     except Exception as e:
       if self._is_mocked:
         _LOGGER.warning(f'Suppress async_set_temperature error due to mocking mode: {e}')
       else:
         raise
 
+    self._target_temperature = target_temperature
+    if requested_mode is not None:
+      self._attr_hvac_mode = hvac_mode
+      self._attr_preset_mode = preset_mode
+      self._end_timestamp = None
     self.async_write_ha_state()
 
   @callback
@@ -268,7 +242,7 @@ class OctopusEnergyHeatPumpZone(CoordinatorEntity, BaseOctopusEnergyHeatPumpSens
     """Boost the heat pump zone"""
 
     if target_temperature is not None:
-      if target_temperature < self._attr_min_temp or target_temperature > self._attr_max_temp:
+      if not self._attr_min_temp <= target_temperature <= self._attr_max_temp:
         raise ServiceValidationError(
           translation_domain=DOMAIN,
           translation_key="invalid_target_temperature",
@@ -278,9 +252,7 @@ class OctopusEnergyHeatPumpZone(CoordinatorEntity, BaseOctopusEnergyHeatPumpSens
           },
         )
 
-    self._end_timestamp = utcnow()
-    self._end_timestamp += timedelta(hours=hours, minutes=minutes)
-    self._attr_preset_mode = PRESET_BOOST
+    end_timestamp = utcnow() + timedelta(hours=hours, minutes=minutes)
 
     boost_temperature = target_temperature if target_temperature is not None else self._target_temperature
     if boost_temperature is None:
@@ -291,7 +263,7 @@ class OctopusEnergyHeatPumpZone(CoordinatorEntity, BaseOctopusEnergyHeatPumpSens
         self._account_id,
         self._heat_pump_id,
         self._zone.configuration.code,
-        self._end_timestamp,
+        end_timestamp,
         boost_temperature
       )
     except Exception as e:
@@ -300,6 +272,8 @@ class OctopusEnergyHeatPumpZone(CoordinatorEntity, BaseOctopusEnergyHeatPumpSens
       else:
         raise
 
+    self._end_timestamp = end_timestamp
+    self._attr_preset_mode = PRESET_BOOST
     self.async_write_ha_state()
 
   @callback
@@ -328,14 +302,15 @@ class OctopusEnergyHeatPumpZone(CoordinatorEntity, BaseOctopusEnergyHeatPumpSens
 
     self.async_write_ha_state()
 
-  def get_zone_mode(self):
-    if self._attr_preset_mode == PRESET_BOOST:
+  @staticmethod
+  def _get_zone_mode(hvac_mode, preset_mode):
+    if preset_mode == PRESET_BOOST:
       return "BOOST"
-    elif self._attr_hvac_mode == HVACMode.HEAT:
+    elif hvac_mode == HVACMode.HEAT:
       return "ON"
-    elif self._attr_hvac_mode == HVACMode.OFF:
+    elif hvac_mode == HVACMode.OFF:
       return "OFF"
-    elif self._attr_hvac_mode == HVACMode.AUTO:
+    elif hvac_mode == HVACMode.AUTO:
       return "AUTO"
     else:
-      raise Exception(f"Unexpected heat pump mode detected: {self._attr_hvac_mode}/{self._attr_preset_mode}")
+      raise ServiceValidationError("The heat pump zone mode is unknown")

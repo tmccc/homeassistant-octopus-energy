@@ -32,7 +32,10 @@ async def async_get_home_pro_consumption(
       data = await client.async_get_consumption(is_electricity)
       if data is not None:
         _LOGGER.debug(f'Retrieved current consumption data from home pro for {"electricity" if is_electricity else "gas"}')
-        return CurrentConsumptionCoordinatorResult(current_date, 1, REFRESH_RATE_IN_MINUTES_HOME_PRO_CONSUMPTION, data)
+      return CurrentConsumptionCoordinatorResult(
+        current_date, 1, REFRESH_RATE_IN_MINUTES_HOME_PRO_CONSUMPTION,
+        data if data is not None else (previous_consumption.data if previous_consumption is not None else None),
+      )
     except Exception as e:
       if isinstance(e, ApiException) == False:
         raise

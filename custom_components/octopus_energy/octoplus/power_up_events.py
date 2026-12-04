@@ -1,6 +1,7 @@
 import logging
 
-from homeassistant.core import HomeAssistant, ServiceValidationError, callback
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 
 from ..api_client import OctopusEnergyApiClient
 from ..const import DATA_POWER_UP_DOWN_FORCE_UPDATE, DOMAIN, EVENT_ALL_POWER_UP_SESSIONS
@@ -36,7 +37,7 @@ class OctopusEnergyOctoplusPowerUpEvents(OctopusEnergyOctoplusFreeElectricitySes
 
     result = await self._client.async_redeem_weekend_happy_hour(self._account_id, event_code)
     if (result.is_successful == False):
-      raise ServiceValidationError(result.errors[0])
+      raise ServiceValidationError((result.errors or ["Octopus could not join the weekend happy hour"])[0])
 
     self._hass.data[DOMAIN][self._account_id][DATA_POWER_UP_DOWN_FORCE_UPDATE] = True
     return { "success": True }
