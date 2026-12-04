@@ -30,7 +30,7 @@ from ..utils.requests import calculate_next_refresh
 from ..coordinators.previous_consumption_and_rates import PreviousConsumptionCoordinatorResult
 from ..utils import get_tariff_parts, private_rates_to_public_rates
 
-from ..const import CONFIG_TARIFF_COMPARISON_NAME, CONFIG_TARIFF_COMPARISON_PRODUCT_CODE, CONFIG_TARIFF_COMPARISON_TARIFF_CODE, EVENT_GAS_PREVIOUS_CONSUMPTION_TARIFF_COMPARISON_RATES, MINIMUM_CONSUMPTION_DATA_LENGTH, REFRESH_RATE_IN_MINUTES_PREVIOUS_CONSUMPTION
+from ..const import CONFIG_TARIFF_COMPARISON_ENTITY_KEY, CONFIG_TARIFF_COMPARISON_NAME, CONFIG_TARIFF_COMPARISON_PRODUCT_CODE, CONFIG_TARIFF_COMPARISON_TARIFF_CODE, EVENT_GAS_PREVIOUS_CONSUMPTION_TARIFF_COMPARISON_RATES, MINIMUM_CONSUMPTION_DATA_LENGTH, REFRESH_RATE_IN_MINUTES_PREVIOUS_CONSUMPTION
 
 _LOGGER = logging.getLogger(__name__)
   
@@ -63,7 +63,8 @@ class OctopusEnergyPreviousAccumulativeGasCostOverride(CoordinatorEntity, Octopu
   @property
   def unique_id(self):
     """The id of the sensor."""
-    return f"octopus_energy_gas_{self._serial_number}_{self._mprn}_previous_accumulative_cost_{self._config[CONFIG_TARIFF_COMPARISON_NAME]}"
+    key = self._config.get(CONFIG_TARIFF_COMPARISON_ENTITY_KEY, self._config[CONFIG_TARIFF_COMPARISON_NAME])
+    return f"octopus_energy_gas_{self._serial_number}_{self._mprn}_previous_accumulative_cost_{key}"
     
   @property
   def name(self):

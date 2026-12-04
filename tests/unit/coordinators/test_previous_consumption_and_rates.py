@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 from custom_components.octopus_energy.coordinators.intelligent_dispatches import IntelligentDispatchesCoordinatorResult
 from custom_components.octopus_energy.storage.intelligent_dispatches_history import IntelligentDispatchesHistory
 import pytest
@@ -1582,3 +1584,62 @@ async def test_when_gas_previous_rates_are_same_as_consumption_then_rates_not_re
     
     assert get_rates_called == False
     assert get_standing_charge_called == False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_export", [False, True])
+async def test_previous_rates_apply_dispatches_only_to_import_and_reprice_after_cancellation(is_export):
+  start = datetime.fromisoformat("2026-12-03T00:00:00+00:00")
+  end = start + timedelta(days=1)
+  account = get_account_info(start)
+  rates = create_rate_data(start, end, [30, 10])
+  client = SimpleNamespace(
+    async_get_electricity_consumption=AsyncMock(return_value=create_consumption_data(start, end)),
+    async_get_electricity_rates=AsyncMock(return_value=rates),
+    async_get_electricity_standing_charge=AsyncMock(return_value={"value_inc_vat": 20}),
+  )
+
+  async def fetch(previous, current, started):
+    arguments = SimpleNamespace(planned=[], started=started, started_actual=started, to_dict=lambda: {})
+    return await async_fetch_consumption_and_rates(
+      previous, current, account, client, sensor_identifier, sensor_serial_number,
+      True, True, Mock(), {"ev": SimpleNamespace(dispatches=arguments)}, is_export=is_export,
+    )
+
+  first = await fetch(None, end, [SimpleIntelligentDispatchItem(start, start + timedelta(minutes=30))])
+  assert first.rates[0]["value_inc_vat"] == (30 if is_export else 10)
+
+  corrected = await fetch(first, first.next_refresh, [])
+  assert corrected.rates[0]["value_inc_vat"] == 30
+  client.async_get_electricity_rates.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("energy", ["electricity", "gas"])
+async def test_previous_readings_are_published_and_rate_cache_reused_while_standing_charge_recovers(energy):
+  start = datetime.fromisoformat("2026-12-03T00:00:00+00:00")
+  end = start + timedelta(days=1)
+  readings = create_consumption_data(start, end)
+  fetch_rates = AsyncMock(return_value=create_rate_data(start, end, [10]))
+  fetch_standing_charge = AsyncMock(side_effect=[None, {"value_inc_vat": 20}])
+  client = SimpleNamespace(**{
+    f"async_get_{energy}_consumption": AsyncMock(return_value=readings),
+    f"async_get_{energy}_rates": fetch_rates,
+    f"async_get_{energy}_standing_charge": fetch_standing_charge,
+  })
+
+  async def fetch(previous, current):
+    return await async_fetch_consumption_and_rates(
+      previous, current, get_account_info(start), client, sensor_identifier,
+      sensor_serial_number, energy == "electricity", True, Mock(),
+    )
+
+  first = await fetch(None, end)
+  assert first.consumption == readings
+  assert first.standing_charge is None
+
+  retried = await fetch(first, first.next_refresh)
+  assert retried.consumption == readings
+  assert retried.standing_charge == 20
+  fetch_rates.assert_awaited_once()
+  assert fetch_standing_charge.await_count == 2

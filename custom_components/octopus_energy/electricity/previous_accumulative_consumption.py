@@ -127,7 +127,6 @@ class OctopusEnergyPreviousAccumulativeElectricityConsumption(CoordinatorEntity,
     result: PreviousConsumptionCoordinatorResult = self.coordinator.data if self.coordinator is not None and self.coordinator.data is not None else None
     consumption_data = result.consumption if result is not None else None
     rate_data = result.rates if result is not None else None
-    standing_charge = result.standing_charge if result is not None else None
     current = consumption_data[0]["start"] if consumption_data is not None and len(consumption_data) > 0 else None
     latest_consumption_timestamp = result.latest_consumption_timestamp if result is not None else None
 
@@ -136,12 +135,17 @@ class OctopusEnergyPreviousAccumulativeElectricityConsumption(CoordinatorEntity,
     if current is not None and self._peak_type is not None:
       unique_rates = get_unique_rates(current, rate_data)
       unique_rate_index = get_rate_index(len(unique_rates), self._peak_type)
-      target_rate = unique_rates[unique_rate_index] if unique_rate_index is not None else None
+      if unique_rate_index is None:
+        self._state = None
+        self._attributes = {}
+        self._last_reset = None
+        return
+      target_rate = unique_rates[unique_rate_index]
 
     consumption_and_cost = calculate_electricity_consumption_and_cost(
       consumption_data,
       rate_data,
-      standing_charge if target_rate is None else 0,
+      0,  # Consumption does not depend on the standing charge.
       self._last_reset,
       target_rate=target_rate
     )

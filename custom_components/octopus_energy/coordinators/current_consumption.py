@@ -20,9 +20,20 @@ _LOGGER = logging.getLogger(__name__)
 class CurrentConsumptionCoordinatorResult(BaseCoordinatorResult):
   data: list
 
-  def __init__(self, last_evaluated: datetime, request_attempts: int, refresh_rate_in_minutes: float, data: list, last_error: Exception | None = None):
-    super().__init__(last_evaluated, request_attempts, refresh_rate_in_minutes, None, last_error)
+  def __init__(self, last_evaluated: datetime, request_attempts: int, refresh_rate_in_minutes: float,
+               data: list | None, last_error: Exception | None = None, *, last_retrieved: datetime | None = None):
+    super().__init__(last_evaluated, request_attempts, refresh_rate_in_minutes, last_retrieved, last_error)
+    if not data:
+      self.last_retrieved = None
     self.data = data
+
+  @classmethod
+  def from_poll(cls, current: datetime, refresh_interval: float, data: list | None,
+                previous: "CurrentConsumptionCoordinatorResult | None"):
+    # An empty response schedules the next poll without making cached readings fresh.
+    if not data and previous is not None:
+      return cls(current, 1, refresh_interval, previous.data, last_retrieved=previous.last_retrieved)
+    return cls(current, 1, refresh_interval, data)
 
 async def async_get_live_consumption(
   current_date: datetime,
@@ -37,12 +48,9 @@ async def async_get_live_consumption(
     
     try:
       data = await client.async_get_smart_meter_consumption(device_id, period_from, period_to)
-      if data is not None:
-        _LOGGER.debug(f'Retrieved current consumption data for {device_id}; period_from: {period_from}; period_to: {period_to}; length: {len(data)}; last_from: {data[-1]["start"] if len(data) > 0 else None}')
-      return CurrentConsumptionCoordinatorResult(
-        current_date, 1, refresh_rate_in_minutes,
-        data if data is not None else (previous_consumption.data if previous_consumption is not None else None),
-      )
+      if data:
+        _LOGGER.debug(f'Retrieved current consumption data for {device_id}; period_from: {period_from}; period_to: {period_to}; length: {len(data)}; last_from: {data[-1]["start"]}')
+      return CurrentConsumptionCoordinatorResult.from_poll(current_date, refresh_rate_in_minutes, data, previous_consumption)
     except Exception as e:
       if isinstance(e, ApiException) == False:
         raise
@@ -54,7 +62,8 @@ async def async_get_live_consumption(
           previous_consumption.request_attempts + 1,
           refresh_rate_in_minutes,
           previous_consumption.data,
-          last_error=e
+          last_error=e,
+          last_retrieved=previous_consumption.last_retrieved,
         )
         
         if (result.request_attempts == 2):

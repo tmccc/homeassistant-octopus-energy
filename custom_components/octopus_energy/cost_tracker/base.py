@@ -4,7 +4,6 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.helpers.device import async_entity_id_to_device
 from homeassistant.util.dt import as_local, as_utc, parse_datetime
 
-from ..const import CONFIG_COST_TRACKER_MANUAL_RESET
 from ..utils.conversions import round_pounds
 
 
@@ -95,11 +94,10 @@ class BaseCostTracker:
     charge_date = as_local(current).replace(
       year=charge_day.year, month=charge_day.month, day=charge_day.day, hour=0, minute=0, second=0, microsecond=0,
     )
-    if new_state.attributes.get(CONFIG_COST_TRACKER_MANUAL_RESET) or all(day == charge_day for day, _ in charges):
+    if all(day == charge_day for day, _ in charges):
       return charge_date, float(new_state.state), float(new_state.attributes["total_consumption"])
 
-    # An automatic tracker can retain older charges until its next boundary.
-    # Those belong to their existing daily rows, not to the date being updated.
+    # A tracker can publish charges from several days. Only add this day's share.
     cost = round_pounds(sum(_raw_cost(charge) for day, charge in tracked if day == charge_day))
     consumption = sum(charge["consumption"] for day, charge in charges if day == charge_day)
     return charge_date, cost, consumption

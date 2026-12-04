@@ -402,7 +402,8 @@ async def async_setup_default_sensors(hass: HomeAssistant, config, async_add_ent
             True,
             meter["is_smart_meter"],
             intelligent_rate_mode,
-            debug_override.tariff if debug_override is not None else None
+            debug_override.tariff if debug_override is not None else None,
+            is_export=meter["is_export"],
           )
           entities.append(OctopusEnergyPreviousAccumulativeElectricityConsumption(hass, client, previous_consumption_coordinator, account_id, meter, point))
           entities.append(OctopusEnergyPreviousAccumulativeElectricityCost(hass, previous_consumption_coordinator, meter, point))
@@ -736,7 +737,7 @@ async def async_setup_cost_sensors(hass: HomeAssistant, entry, config, async_add
   account_info = account_result.account if account_result is not None else None
   client = hass.data[DOMAIN][account_id][DATA_CLIENT]
 
-  mpan = config[CONFIG_COST_TRACKER_MPAN]
+  mpan = config.get(CONFIG_COST_TRACKER_MPAN)
 
   now = utcnow()
   for point in account_info["electricity_meter_points"]:
@@ -745,8 +746,9 @@ async def async_setup_cost_sensors(hass: HomeAssistant, entry, config, async_add
       # For backwards compatibility, pick the first applicable meter
       if point["mpan"] == mpan or mpan is None:
         for meter in point["meters"]:
+          selected_mpan = point["mpan"]
           serial_number = meter["serial_number"]
-          coordinator = hass.data[DOMAIN][account_id][DATA_ELECTRICITY_RATES_COORDINATOR_KEY.format(mpan, serial_number)]
+          coordinator = hass.data[DOMAIN][account_id][DATA_ELECTRICITY_RATES_COORDINATOR_KEY.format(selected_mpan, serial_number)]
 
           device_registry = dr.async_get(hass)
           entity_registry = er.async_get(hass)
@@ -771,7 +773,7 @@ async def async_setup_cost_sensors(hass: HomeAssistant, entry, config, async_add
             OctopusEnergyCostTrackerMonthSensor(hass, entry, config, device_entry, sensor.unique_id),
           ]
           
-          debug_override = await async_get_meter_debug_override(hass, mpan, serial_number)
+          debug_override = await async_get_meter_debug_override(hass, selected_mpan, serial_number)
           total_unique_rates = await get_unique_electricity_rates(hass, client, tariff if debug_override is None or debug_override.tariff is None else debug_override.tariff)
           if has_peak_rates(total_unique_rates):
             for unique_rate_index in range(0, total_unique_rates):
@@ -784,7 +786,7 @@ async def async_setup_cost_sensors(hass: HomeAssistant, entry, config, async_add
                 entities.append(OctopusEnergyCostTrackerMonthSensor(hass, entry, config, device_entry, peak_sensor.unique_id, peak_type))
 
           async_add_entities(entities)
-          break
+          return
 
 async def async_setup_tariff_comparison_sensors(hass: HomeAssistant, entry, config, async_add_entities):
   account_id = config[CONFIG_ACCOUNT_ID]

@@ -11,6 +11,7 @@ from custom_components.octopus_energy.const import (
   CONFIG_KIND_TARIFF_COMPARISON,
   CONFIG_MAIN_FAVOUR_DIRECT_DEBIT_RATES,
   CONFIG_MAIN_API_KEY,
+  CONFIG_TARIFF_COMPARISON_ENTITY_KEY,
   CONFIG_TARIFF_COMPARISON_MPAN_MPRN,
   CONFIG_TARIFF_COMPARISON_NAME,
   CONFIG_TARIFF_COMPARISON_PRODUCT_CODE,
@@ -92,6 +93,7 @@ async def test_reconfigure_tariff_comparison_updates_without_explicit_reload():
     config_entry,
     data_updates={
       **config_entry.data,
+      CONFIG_TARIFF_COMPARISON_ENTITY_KEY: "Current tariff",
       CONFIG_TARIFF_COMPARISON_NAME: "Updated tariff",
     },
   )

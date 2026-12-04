@@ -3,7 +3,7 @@ import logging
 from typing import Awaitable, Callable, Any
 import asyncio
 
-from homeassistant.util.dt import as_local, as_utc, utcnow
+from homeassistant.util.dt import as_utc, utcnow
 from homeassistant.helpers.update_coordinator import (
   DataUpdateCoordinator
 )
@@ -30,7 +30,7 @@ from ..intelligent import adjust_intelligent_rates, is_intelligent_product
 from ..coordinators.intelligent_dispatches import IntelligentDispatchesCoordinatorResult
 from . import BaseCoordinatorResult, get_electricity_meter_tariff, get_gas_meter_tariff
 from ..utils.rate_information import get_min_max_average_rates
-from ..octoplus import get_octoplus_session_weekday_dates, get_octoplus_session_weekend_dates, OctoplusSessionConsumptionDate
+from ..octoplus import get_octoplus_historic_consumption_dates, is_octoplus_weekend, OctoplusSessionConsumptionDate
 
 _LOGGER = logging.getLogger(__name__)
 _HALF_HOUR = timedelta(minutes=30)
@@ -47,7 +47,8 @@ def __sort_consumption(consumption_data):
 class PreviousConsumptionCoordinatorResult(BaseCoordinatorResult):
   consumption: list
   rates: list
-  standing_charge: float
+  unadjusted_rates: list | None
+  standing_charge: float | None
   historic_weekday_consumption: list
   historic_weekend_consumption: list
   latest_consumption_timestamp: datetime | None
@@ -61,10 +62,13 @@ class PreviousConsumptionCoordinatorResult(BaseCoordinatorResult):
                historic_weekday_consumption: list = None,
                historic_weekend_consumption: list = None,
                latest_consumption_timestamp: datetime | None = None,
-               last_error: Exception | None = None):
+               last_error: Exception | None = None,
+               *,
+               unadjusted_rates: list | None = None):
     super().__init__(last_evaluated, request_attempts, REFRESH_RATE_IN_MINUTES_PREVIOUS_CONSUMPTION, None, last_error)
     self.consumption = consumption
     self.rates = rates
+    self.unadjusted_rates = unadjusted_rates if unadjusted_rates is not None else rates
     self.standing_charge = standing_charge
     self.historic_weekday_consumption = historic_weekday_consumption
     self.historic_weekend_consumption = historic_weekend_consumption
@@ -169,20 +173,18 @@ async def async_enhance_with_historic_consumption(
 
   # Add our new consumptions if they don't already exist and we have a full day of data
   for consumption in data.consumption:
-    local_start: datetime = as_local(consumption["start"])
-    is_weekend = local_start.weekday() == 5 or local_start.weekday() == 6
+    is_weekend = is_octoplus_weekend(consumption["start"])
     if is_weekend and contains_consumption(historic_weekend_consumptions, consumption) == False:
       historic_weekend_consumptions.append(consumption)
     elif is_weekend == False and contains_consumption(historic_weekday_consumptions, consumption) == False:
       historic_weekday_consumptions.append(consumption)
 
   # Fetch rates that might be missing
-  local_start = as_local(current).replace(hour=0, minute=0, second=0, microsecond=0)
-  weekday_periods = get_octoplus_session_weekday_dates(local_start, 15, timedelta(hours=24), [])
+  weekday_periods = get_octoplus_historic_consumption_dates(current, 15, weekend=False)
   earliest_weekday_start = weekday_periods[-1].start
   missing_weekday_consumptions = extract_missing_consumption_periods(weekday_periods, historic_weekday_consumptions)
 
-  weekend_periods = get_octoplus_session_weekend_dates(local_start, 8, timedelta(hours=24), [])
+  weekend_periods = get_octoplus_historic_consumption_dates(current, 8, weekend=True)
   earliest_weekend_start = weekend_periods[-1].start
   missing_weekend_consumptions = extract_missing_consumption_periods(weekend_periods, historic_weekend_consumptions)
 
@@ -217,7 +219,8 @@ async def async_enhance_with_historic_consumption(
     data.standing_charge,
     historic_weekday_consumptions,
     historic_weekend_consumptions,
-    data.latest_consumption_timestamp
+    data.latest_consumption_timestamp,
+    unadjusted_rates=data.unadjusted_rates,
   )
 
 def get_latest_day(consumption_data: list | None):
@@ -237,6 +240,13 @@ def get_latest_day(consumption_data: list | None):
       return [intervals[start] for start in expected_starts]
   return None
 
+async def _fetch_optional_standing_charge(fetch_standing_charge):
+  try:
+    return await fetch_standing_charge
+  except ApiException:
+    _LOGGER.debug("Standing charge unavailable for the previous consumption period")
+    return None
+
 async def async_fetch_consumption_and_rates(
   previous_data: PreviousConsumptionCoordinatorResult | None,
   current: datetime,
@@ -249,7 +259,9 @@ async def async_fetch_consumption_and_rates(
   fire_event: Callable[[str, "dict[str, Any]"], None],
   dispatches_results: dict[str, IntelligentDispatchesCoordinatorResult] = None,
   tariff_override: Tariff = None,
-  intelligent_rate_mode: str = CONFIG_MAIN_INTELLIGENT_RATE_MODE_PLANNED_AND_STARTED_DISPATCHES
+  intelligent_rate_mode: str = CONFIG_MAIN_INTELLIGENT_RATE_MODE_PLANNED_AND_STARTED_DISPATCHES,
+  *,
+  is_export: bool = False,
 
 ):
   """Fetch the previous consumption and rates"""
@@ -261,6 +273,7 @@ async def async_fetch_consumption_and_rates(
   if (previous_data == None or 
       current >= previous_data.next_refresh):
     rate_data = None
+    unadjusted_rates = None
     standing_charge = None
     latest_consumption_timestamp = previous_data.latest_consumption_timestamp if previous_data is not None else None
     
@@ -276,11 +289,11 @@ async def async_fetch_consumption_and_rates(
 
           tariff = get_electricity_meter_tariff(period_from, account_info, identifier, serial_number) if tariff_override is None else tariff_override
           if tariff is None:
-            _LOGGER.error(f"Could not determine tariff code for previous consumption for electricity {identifier}/{serial_number}")
+            _LOGGER.error("Could not determine the electricity tariff for previous consumption")
             return previous_data
 
           # We'll calculate the wrong value if we don't have our intelligent dispatches
-          if is_intelligent_product(tariff.product):
+          if not is_export and is_intelligent_product(tariff.product):
             missing_dispatches = False
             if dispatches_results is None:
               missing_dispatches = True
@@ -295,19 +308,23 @@ async def async_fetch_consumption_and_rates(
               return previous_data
           
           if (previous_data is not None and 
-              previous_data.rates is not None and 
-              len(previous_data.rates) > 0 and 
-              previous_data.rates[0]["start"] == period_from and previous_data.rates[-1]["end"] == period_to):
-            _LOGGER.info('Previous rates are for our target consumption, so using previously retrieved rates and standing charges')
-            rate_data = previous_data.rates
-            standing_charge = { "value_inc_vat": previous_data.standing_charge }
+              previous_data.unadjusted_rates and
+              previous_data.unadjusted_rates[0]["start"] == period_from and previous_data.unadjusted_rates[-1]["end"] == period_to):
+            rate_data = previous_data.unadjusted_rates
+            if previous_data.standing_charge is not None:
+              standing_charge = {"value_inc_vat": previous_data.standing_charge}
+            else:
+              standing_charge = await _fetch_optional_standing_charge(
+                client.async_get_electricity_standing_charge(tariff.product, tariff.code, period_from, period_to)
+              )
           else:
-            [rate_data, standing_charge] = await asyncio.gather(
+            rate_data, standing_charge = await asyncio.gather(
               client.async_get_electricity_rates(tariff.product, tariff.code, is_smart_meter, period_from, period_to),
-              client.async_get_electricity_standing_charge(tariff.product, tariff.code, period_from, period_to)
+              _fetch_optional_standing_charge(client.async_get_electricity_standing_charge(tariff.product, tariff.code, period_from, period_to))
             )
 
-          if dispatches_results is not None and rate_data is not None:
+          unadjusted_rates = rate_data
+          if not is_export and dispatches_results is not None and rate_data is not None:
             for key, item in dispatches_results.items():
               if item is not None and item.dispatches is not None:
                 rate_data = adjust_intelligent_rates(rate_data,
@@ -331,7 +348,7 @@ async def async_fetch_consumption_and_rates(
 
           tariff = get_gas_meter_tariff(period_from, account_info, identifier, serial_number) if tariff_override is None else tariff_override
           if tariff is None:
-            _LOGGER.error(f"Could not determine tariff code for previous consumption for gas {identifier}/{serial_number}")
+            _LOGGER.error("Could not determine the gas tariff for previous consumption")
             return previous_data
           
           if (previous_data is not None and 
@@ -340,17 +357,22 @@ async def async_fetch_consumption_and_rates(
               previous_data.rates[0]["start"] == period_from and previous_data.rates[-1]["end"] == period_to):
             _LOGGER.info('Previous rates are for our target consumption, so using previously retrieved rates and standing charges')
             rate_data = previous_data.rates
-            standing_charge = { "value_inc_vat": previous_data.standing_charge }
+            if previous_data.standing_charge is not None:
+              standing_charge = {"value_inc_vat": previous_data.standing_charge}
+            else:
+              standing_charge = await _fetch_optional_standing_charge(
+                client.async_get_gas_standing_charge(tariff.product, tariff.code, period_from, period_to)
+              )
           else:
-            [rate_data, standing_charge] = await asyncio.gather(
+            rate_data, standing_charge = await asyncio.gather(
               client.async_get_gas_rates(tariff.product, tariff.code, period_from, period_to),
-              client.async_get_gas_standing_charge(tariff.product, tariff.code, period_from, period_to)
+              _fetch_optional_standing_charge(client.async_get_gas_standing_charge(tariff.product, tariff.code, period_from, period_to))
             )
         else:
           _LOGGER.debug(f"No previous consumption data retrieved for gas {identifier}/{serial_number} - start: {captured_consumption_data[0]["start"] if captured_consumption_data is not None and len(captured_consumption_data) > 0 else ''}; end: {captured_consumption_data[-1]["end"] if captured_consumption_data is not None and len(captured_consumption_data) > 0 else ''}; total: {len(captured_consumption_data) if captured_consumption_data is not None else 0}")
       
       _LOGGER.debug(f"{'electricity' if is_electricity else 'gas'} {identifier}/{serial_number}: consumption_data: {len(consumption_data) if consumption_data is not None else None}; rate_data: {len(rate_data) if rate_data is not None else None}; standing_charge: {standing_charge}")
-      if consumption_data and rate_data and standing_charge is not None:
+      if consumption_data and rate_data:
         _LOGGER.debug(f"Discovered previous consumption data for {'electricity' if is_electricity else 'gas'} {identifier}/{serial_number}")
         consumption_data = __sort_consumption(consumption_data)
 
@@ -369,10 +391,11 @@ async def async_fetch_consumption_and_rates(
           1,
           consumption_data,
           rate_data,
-          standing_charge["value_inc_vat"],
+          standing_charge["value_inc_vat"] if standing_charge is not None else None,
           None,
           None,
-          latest_consumption_timestamp
+          latest_consumption_timestamp,
+          unadjusted_rates=unadjusted_rates,
         )
     
       
@@ -384,7 +407,8 @@ async def async_fetch_consumption_and_rates(
         previous_data.standing_charge if previous_data is not None else None,
         previous_data.historic_weekday_consumption if previous_data is not None else None,
         previous_data.historic_weekend_consumption if previous_data is not None else None,
-        latest_consumption_timestamp
+        latest_consumption_timestamp,
+        unadjusted_rates=previous_data.unadjusted_rates if previous_data is not None else None,
       )
     except Exception as e:
       if isinstance(e, ApiException) == False:
@@ -401,11 +425,13 @@ async def async_fetch_consumption_and_rates(
           previous_data.historic_weekday_consumption,
           previous_data.historic_weekend_consumption,
           latest_consumption_timestamp,
-          last_error=e
+          last_error=e,
+          unadjusted_rates=previous_data.unadjusted_rates,
         )
 
         if (result.request_attempts == 2):
-          _LOGGER.warning(f"Failed to retrieve previous consumption data for {'electricity' if is_electricity else 'gas'} {identifier}/{serial_number} - using cached data. See diagnostics sensor for more information.. Exception: {e}")
+          _LOGGER.warning("Failed to retrieve previous %s consumption. Using cached data. See the diagnostics sensor. (%s)",
+                          "electricity" if is_electricity else "gas", type(e).__name__)
       else:
         result = PreviousConsumptionCoordinatorResult(
           # We want to force into our fallback mode
@@ -419,7 +445,8 @@ async def async_fetch_consumption_and_rates(
           latest_consumption_timestamp,
           last_error=e
         )
-        _LOGGER.warning(f"Failed to retrieve previous consumption data for {'electricity' if is_electricity else 'gas'} {identifier}/{serial_number}. See diagnostics sensor for more information.. Exception: {e}")
+        _LOGGER.warning("Failed to retrieve previous %s consumption. See the diagnostics sensor. (%s)",
+                        "electricity" if is_electricity else "gas", type(e).__name__)
 
       return result
 
@@ -434,7 +461,9 @@ async def async_create_previous_consumption_and_rates_coordinator(
     is_electricity: bool,
     is_smart_meter: bool,
     intelligent_rate_mode: str,
-    tariff_override: Tariff = None):
+    tariff_override: Tariff = None,
+    *,
+    is_export: bool = False):
   """Create reading coordinator"""
   previous_consumption_data_key = f'{identifier}_{serial_number}_previous_consumption_and_rates'
 
@@ -484,7 +513,8 @@ async def async_create_previous_consumption_and_rates_coordinator(
       hass.bus.async_fire,
       dispatches,
       tariff_override,
-      intelligent_rate_mode
+      intelligent_rate_mode,
+      is_export=is_export,
     )
 
     if (result is not None):

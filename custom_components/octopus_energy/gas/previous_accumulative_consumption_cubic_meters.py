@@ -116,13 +116,12 @@ class OctopusEnergyPreviousAccumulativeGasConsumptionCubicMeters(CoordinatorEnti
     result: PreviousConsumptionCoordinatorResult = self.coordinator.data if self.coordinator is not None and self.coordinator.data is not None else None
     consumption_data = result.consumption if result is not None else None
     rate_data = result.rates if result is not None else None
-    standing_charge = result.standing_charge if result is not None else None
     latest_consumption_timestamp = result.latest_consumption_timestamp if result is not None else None
 
     consumption_and_cost = calculate_gas_consumption_and_cost(
       consumption_data,
       rate_data,
-      standing_charge,
+      0,  # Consumption does not depend on the standing charge.
       self._last_reset,
       self._native_consumption_units,
       self._calorific_value

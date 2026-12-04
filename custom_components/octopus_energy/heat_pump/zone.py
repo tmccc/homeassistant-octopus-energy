@@ -273,6 +273,7 @@ class OctopusEnergyHeatPumpZone(CoordinatorEntity, BaseOctopusEnergyHeatPumpSens
         raise
 
     self._end_timestamp = end_timestamp
+    self._attr_hvac_mode = HVACMode.AUTO
     self._attr_preset_mode = PRESET_BOOST
     self.async_write_ha_state()
 

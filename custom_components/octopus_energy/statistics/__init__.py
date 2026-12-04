@@ -1,4 +1,3 @@
-import logging
 from datetime import datetime, timedelta, timezone
 from itertools import groupby
 
@@ -13,8 +12,6 @@ from homeassistant.components.recorder.statistics import (
 from ..const import DOMAIN
 from ..utils import get_active_tariff
 from ..utils.conversions import consumption_cost_in_pence
-
-_LOGGER = logging.getLogger(__name__)
 
 def build_consumption_statistics(current: datetime, consumptions, rates, consumption_key: str, latest_total_sum: float, target_rate = None):
   return _build_hourly_statistics(consumptions, rates, consumption_key, latest_total_sum, target_rate, include_cost=False)
@@ -71,34 +68,39 @@ async def async_get_last_sum(hass: HomeAssistant, latest_date: datetime, statist
 
 
 def get_statistic_ids_to_remove(now, account_info):
-  external_statistic_ids_to_remove = []
+  """Return the Recorder IDs produced for meters without an active agreement."""
+  # The import modules also use the statistic builders in this module.
+  from .consumption import get_electricity_consumption_statistic_unique_id, get_gas_consumption_statistic_unique_id
+  from .cost import get_electricity_cost_statistic_unique_id, get_gas_cost_statistic_unique_id
 
-  if (account_info is None):
-    return external_statistic_ids_to_remove
+  if account_info is None:
+    return []
 
-  if len(account_info["electricity_meter_points"]) > 0:
-    for point in account_info["electricity_meter_points"]:
-      # We only care about points that have active agreements
-      electricity_tariff = get_active_tariff(now, point["agreements"])
-      if electricity_tariff is None:
-        for meter in point["meters"]:
-          external_statistic_ids_to_remove.append(f"{DOMAIN}:electricity_{meter['serial_number']}_{point['mpan']}{'_export' if meter['is_export'] == True else ''}_previous_accumulative_consumption")
-          external_statistic_ids_to_remove.append(f"{DOMAIN}:electricity_{meter['serial_number']}_{point['mpan']}{'_export' if meter['is_export'] == True else ''}_previous_accumulative_cost")
-          external_statistic_ids_to_remove.append(f"{DOMAIN}:electricity_{meter['serial_number']}_{point['mpan']}_previous_accumulative_cost")
-          _LOGGER.info(f'Skipping electricity meter due to no active agreement; mpan: {point["mpan"]}; serial number: {meter["serial_number"]}')
-  else:
-    _LOGGER.info('No electricity meters available')
+  statistic_ids = []
 
-  if len(account_info["gas_meter_points"]) > 0:
-    for point in account_info["gas_meter_points"]:
-      # We only care about points that have active agreements
-      gas_tariff = get_active_tariff(now, point["agreements"])
-      if gas_tariff is None:
-        for meter in point["meters"]:
-          external_statistic_ids_to_remove.append(f"{DOMAIN}:gas_{meter['serial_number']}_{point['mprn']}_previous_accumulative_consumption")
-          external_statistic_ids_to_remove.append(f"{DOMAIN}:gas_{meter['serial_number']}_{point['mprn']}_previous_accumulative_cost")
-          _LOGGER.info(f'Skipping gas meter due to no active agreement; mprn: {point["mprn"]}; serial number: {meter["serial_number"]}')
-  else:
-    _LOGGER.info('No gas meters available')
+  def add_series(unique_id):
+    statistic_id = f"{DOMAIN}:{unique_id}".lower()
+    statistic_ids.extend(f"{statistic_id}{suffix}" for suffix in ("", "_off_peak", "_standard", "_peak"))
 
-  return external_statistic_ids_to_remove
+  for point in account_info["electricity_meter_points"]:
+    if get_active_tariff(now, point["agreements"]) is not None:
+      continue
+    for meter in point["meters"]:
+      serial_number, mpan, is_export = meter["serial_number"], point["mpan"], meter["is_export"]
+      add_series(get_electricity_consumption_statistic_unique_id(serial_number, mpan, is_export))
+      add_series(get_electricity_cost_statistic_unique_id(serial_number, mpan, is_export))
+      if is_export:
+        # Older versions stored the export cost under the ID without the export suffix.
+        legacy_cost_id = get_electricity_cost_statistic_unique_id(serial_number, mpan, False)
+        statistic_ids.append(f"{DOMAIN}:{legacy_cost_id}".lower())
+
+  for point in account_info["gas_meter_points"]:
+    if get_active_tariff(now, point["agreements"]) is not None:
+      continue
+    for meter in point["meters"]:
+      serial_number, mprn = meter["serial_number"], point["mprn"]
+      add_series(get_gas_consumption_statistic_unique_id(serial_number, mprn))
+      add_series(get_gas_consumption_statistic_unique_id(serial_number, mprn, is_kwh=True))
+      add_series(get_gas_cost_statistic_unique_id(serial_number, mprn))
+
+  return list(dict.fromkeys(statistic_ids))

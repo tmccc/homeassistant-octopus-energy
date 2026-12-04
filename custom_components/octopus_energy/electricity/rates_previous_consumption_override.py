@@ -9,7 +9,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 
 from .base import (OctopusEnergyElectricitySensor)
 from ..utils.attributes import dict_to_typed_dict
-from ..const import CONFIG_TARIFF_COMPARISON_NAME, CONFIG_TARIFF_COMPARISON_PRODUCT_CODE, CONFIG_TARIFF_COMPARISON_TARIFF_CODE, EVENT_ELECTRICITY_PREVIOUS_CONSUMPTION_TARIFF_COMPARISON_RATES
+from ..const import CONFIG_TARIFF_COMPARISON_ENTITY_KEY, CONFIG_TARIFF_COMPARISON_NAME, CONFIG_TARIFF_COMPARISON_PRODUCT_CODE, CONFIG_TARIFF_COMPARISON_TARIFF_CODE, EVENT_ELECTRICITY_PREVIOUS_CONSUMPTION_TARIFF_COMPARISON_RATES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,7 +32,8 @@ class OctopusEnergyElectricityPreviousConsumptionOverrideRates(OctopusEnergyElec
   @property
   def unique_id(self):
     """The id of the sensor."""
-    return f"octopus_energy_electricity_{self._serial_number}_{self._mpan}{self._export_id_addition}_previous_consumption_rates_{self._config[CONFIG_TARIFF_COMPARISON_NAME]}"
+    key = self._config.get(CONFIG_TARIFF_COMPARISON_ENTITY_KEY, self._config[CONFIG_TARIFF_COMPARISON_NAME])
+    return f"octopus_energy_electricity_{self._serial_number}_{self._mpan}{self._export_id_addition}_previous_consumption_rates_{key}"
     
   @property
   def name(self):

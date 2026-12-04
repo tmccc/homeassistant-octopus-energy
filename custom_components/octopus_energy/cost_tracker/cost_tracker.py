@@ -286,24 +286,26 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
   async def async_adjust_cost_tracker(self, datetime, consumption: float):
     """Adjusts the sensor"""
     target = as_utc(datetime)
-    selected_datetime = None
-    for data in self._attributes["tracked_charges"]:
-      if as_utc(data["start"]) <= target < as_utc(data["end"]):
-        selected_datetime = data["start"]
-        data["consumption"] = consumption
-
-    if selected_datetime is None:
+    charges = self._attributes["tracked_charges"]
+    selected_index = next((index for index, charge in enumerate(charges)
+                           if as_utc(charge["start"]) <= target < as_utc(charge["end"])), None)
+    if selected_index is None:
       raise ServiceValidationError(
         translation_domain=DOMAIN,
         translation_key="cost_tracker_invalid_date",
         translation_placeholders={ 
-          "min_date": self._attributes["tracked_charges"][0]["start"].date(),
-          "max_date": self._attributes["tracked_charges"][-1]["end"].date() 
+          "min_date": charges[0]["start"].date() if charges else as_local(target).date(),
+          "max_date": charges[-1]["end"].date() if charges else as_local(target).date(),
         },
       )
 
     rates_result: ElectricityRatesCoordinatorResult = self.coordinator.data if self.coordinator is not None and self.coordinator.data is not None else None
-    self._recalculate_cost(now(), self._attributes["tracked_charges"], self._attributes["untracked_charges"], rates_result.rates)
+    if rates_result is None or not rates_result.rates:
+      raise ServiceValidationError("Tariff rates are unavailable for this cost tracker")
+
+    updated_charges = charges.copy()
+    updated_charges[selected_index] = {**charges[selected_index], "consumption": consumption}
+    self._recalculate_cost(now(), updated_charges, self._attributes["untracked_charges"], rates_result.rates)
     _LOGGER.debug(f"Cost tracker '{self.unique_id}' manually adjusted")
 
   def _recalculate_cost(self, current: datetime, tracked_consumption_data: list, untracked_consumption_data: list,
@@ -312,7 +314,15 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
     if self._peak_type is not None:
       unique_rates = get_unique_rates(current, rates)
       unique_rate_index = get_rate_index(len(unique_rates), self._peak_type)
-      target_rate = unique_rates[unique_rate_index] if unique_rate_index is not None else None
+      if unique_rate_index is None:
+        self._state = None
+        self.async_write_ha_state()
+        return
+      target_rate = unique_rates[unique_rate_index]
+
+    preserve_prices_before = None
+    if self._config.get(CONFIG_COST_TRACKER_MANUAL_RESET):
+      preserve_prices_before = as_utc(as_local(current).replace(hour=0, minute=0, second=0, microsecond=0))
 
     tracked_result = calculate_consumption_and_cost(
       tracked_consumption_data,
@@ -320,7 +330,8 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
       0,
       None, # We want to always recalculate
       0,
-      target_rate=target_rate
+      target_rate=target_rate,
+      preserve_prices_before=preserve_prices_before,
     )
 
     untracked_result = calculate_consumption_and_cost(
@@ -329,7 +340,8 @@ class OctopusEnergyCostTrackerSensor(CoordinatorEntity, RestoreSensor, BaseCostT
       0,
       None, # We want to always recalculate
       0,
-      target_rate=target_rate
+      target_rate=target_rate,
+      preserve_prices_before=preserve_prices_before,
     )
 
     _LOGGER.debug(f"Cost calculated for '{self.unique_id}'; tracked_result: {tracked_result}; untracked_result: {untracked_result}")

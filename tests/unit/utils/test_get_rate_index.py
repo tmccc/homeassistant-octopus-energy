@@ -7,6 +7,7 @@ from custom_components.octopus_energy.utils.rate_information import get_rate_ind
   (1, None, None),
   (2, "off_peak", 0),
   (2, "peak", 1),
+  (2, "standard", None),
   (3, "off_peak", 0),
   (3, "standard", 1),
   (3, "peak", 2),

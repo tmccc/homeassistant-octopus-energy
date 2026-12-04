@@ -26,6 +26,7 @@ from ..api_client import ApiException, OctopusEnergyApiClient
 from . import BaseCoordinatorResult
 from ..api_client.intelligent_device import IntelligentDevice
 from ..intelligent import mock_intelligent_devices
+from ..storage.intelligent_device import async_save_cached_intelligent_devices
 from ..utils.repairs import safe_repair_key
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,9 +34,10 @@ _LOGGER = logging.getLogger(__name__)
 class IntelligentDeviceCoordinatorResult(BaseCoordinatorResult):
   devices: list[IntelligentDevice]
 
-  def __init__(self, last_evaluated: datetime, request_attempts: int, devices: list[IntelligentDevice], last_error: Exception | None = None):
-    super().__init__(last_evaluated, request_attempts, REFRESH_RATE_IN_MINUTES_INTELLIGENT_DEVICE, None, last_error)
+  def __init__(self, last_evaluated: datetime, request_attempts: int, devices: list[IntelligentDevice], last_error: Exception | None = None, *, startup_cache: bool = False):
+    super().__init__(last_evaluated, request_attempts, 0 if startup_cache else REFRESH_RATE_IN_MINUTES_INTELLIGENT_DEVICE, None, last_error)
     self.devices = devices
+    self.startup_cache = startup_cache
 
 async def async_refresh_devices(
   hass,
@@ -110,7 +112,8 @@ async def async_refresh_devices(
         previous_request.last_evaluated,
         previous_request.request_attempts + 1,
         previous_request.devices,
-        last_error=e
+        last_error=e,
+        startup_cache=previous_request.startup_cache,
       )
       
       if (result.request_attempts == 2):
@@ -123,29 +126,31 @@ async def async_refresh_devices(
 async def async_setup_intelligent_devices_coordinator(hass, account_id: str, intelligent_devices: list[IntelligentDevice], mock_intelligent_data: bool):
   async def async_update_intelligent_devices_data():
     """Fetch data from API endpoint."""
-    # Only get data every half hour or if we don't have any data
-    current = now()
-    client: OctopusEnergyApiClient = hass.data[DOMAIN][account_id][DATA_CLIENT]
+    account_data = hass.data[DOMAIN][account_id]
+    client: OctopusEnergyApiClient = account_data[DATA_CLIENT]
+    previous = account_data[DATA_INTELLIGENT_DEVICES]
 
-    hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DEVICES] = await async_refresh_devices(
+    result = await async_refresh_devices(
       hass,
-      current,
+      now(),
       client,
       account_id,
       intelligent_devices,
       mock_intelligent_data,
-      hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DEVICES]
+      previous,
     )
-    
-    return hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DEVICES]
+    if hass.data.get(DOMAIN, {}).get(account_id) is account_data and account_data.get(DATA_CLIENT) is client:
+      account_data[DATA_INTELLIGENT_DEVICES] = result
+      if result is not previous and result.last_error is None and not mock_intelligent_data:
+        await async_save_cached_intelligent_devices(hass, account_id, result.devices)
+    return result
 
   hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DEVICE_COORDINATOR] = DataUpdateCoordinator(
     hass,
     _LOGGER,
     name=f"update_intelligent_devices_{account_id}",
     update_method=async_update_intelligent_devices_data,
-    # Because of how we're using the data, we'll update every minute, but we will only actually retrieve
-    # data every 30 minutes
+    # The result controls the API request schedule independently of the poll interval.
     update_interval=timedelta(seconds=COORDINATOR_REFRESH_IN_SECONDS),
     always_update=True
   )

@@ -24,18 +24,22 @@ from ..const import (
 
 from ..api_client import ApiException, AuthenticationException, OctopusEnergyApiClient
 from . import BaseCoordinatorResult
+from ..storage.account import async_save_cached_account
 from ..utils import get_active_tariff
 from ..utils.repairs import safe_repair_key
 
 _LOGGER = logging.getLogger(__name__)
 ACCOUNT_REFRESH_REAUTH = "octopus_energy_account_refresh_reauth"
+METER_ADDED = "meter_added_{}_{}_{}_{}"
+METER_REMOVED = "meter_removed_{}_{}_{}_{}"
 
 class AccountCoordinatorResult(BaseCoordinatorResult):
   account: dict
 
-  def __init__(self, last_evaluated: datetime, request_attempts: int, account: dict, last_error: Exception | None = None):
-    super().__init__(last_evaluated, request_attempts, REFRESH_RATE_IN_MINUTES_ACCOUNT, None, last_error)
+  def __init__(self, last_evaluated: datetime, request_attempts: int, account: dict, last_error: Exception | None = None, *, startup_cache: bool = False):
+    super().__init__(last_evaluated, request_attempts, 0 if startup_cache else REFRESH_RATE_IN_MINUTES_ACCOUNT, None, last_error)
     self.account = account
+    self.startup_cache = startup_cache
 
 def raise_product_not_found(hass, product_code: str, is_electricity: bool):
   ir.async_create_issue(
@@ -79,7 +83,7 @@ def raise_meter_added(hass, account_id: str, mprn_mpan: str, serial_number: str,
   ir.async_create_issue(
     hass,
     DOMAIN,
-    safe_repair_key("meter_added_{}_{}_{}_{}", account_id, mprn_mpan, serial_number, is_electricity),
+    safe_repair_key(METER_ADDED, account_id, mprn_mpan, serial_number, is_electricity),
     is_fixable=False,
     severity=ir.IssueSeverity.WARNING,
     translation_key="meter_added",
@@ -90,7 +94,7 @@ def raise_meter_removed(hass, account_id: str, mprn_mpan: str, serial_number: st
   ir.async_create_issue(
     hass,
     DOMAIN,
-    safe_repair_key("meter_removed_{}_{}_{}_{}", account_id, mprn_mpan, serial_number, is_electricity),
+    safe_repair_key(METER_REMOVED, account_id, mprn_mpan, serial_number, is_electricity),
     is_fixable=False,
     severity=ir.IssueSeverity.WARNING,
     learn_more_url="https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/repairs/meter_removed",
@@ -149,14 +153,20 @@ def check_for_removed_and_added_meters(account_id: str,
 
   for previous_key in previous_meters.keys():
     # Delete legacy issues
-    clear_issue("meter_removed_{}_{}_{}_{}".format(account_id, previous_key[0], previous_key[1], is_electricity))
+    key_values = (account_id, *previous_key, is_electricity)
+    clear_issue(METER_REMOVED.format(*key_values))
 
     if previous_key not in current_meters:
+      clear_issue(METER_ADDED.format(*key_values))
+      clear_issue(safe_repair_key(METER_ADDED, *key_values))
       raise_meter_removed(previous_key[0], previous_key[1], is_electricity)
 
   for current_key in current_meters.keys():
     # Delete legacy issues
-    clear_issue("meter_added_{}_{}_{}_{}".format(account_id, current_key[0], current_key[1], is_electricity))
+    key_values = (account_id, *current_key, is_electricity)
+    clear_issue(METER_ADDED.format(*key_values))
+    clear_issue(METER_REMOVED.format(*key_values))
+    clear_issue(safe_repair_key(METER_REMOVED, *key_values))
 
     if current_key not in previous_meters:
       raise_meter_added(current_key[0], current_key[1], is_electricity)
@@ -221,7 +231,8 @@ async def async_refresh_account(
         previous_request.last_evaluated,
         previous_request.request_attempts + 1,
         previous_request.account,
-        last_error=e
+        last_error=e,
+        startup_cache=previous_request.startup_cache,
       )
       
       if (result.request_attempts == 2):
@@ -234,7 +245,6 @@ async def async_refresh_account(
 async def async_setup_account_info_coordinator(hass, account_id: str, entry_id: str | None = None):
   async def async_update_account_data():
     """Fetch data from API endpoint."""
-    # Only get data every half hour or if we don't have any data
     current = now()
     account_data = hass.data[DOMAIN][account_id]
     client: OctopusEnergyApiClient = account_data[DATA_CLIENT]
@@ -274,13 +284,15 @@ async def async_setup_account_info_coordinator(hass, account_id: str, entry_id: 
 
     if is_current_client():
       account_data[DATA_ACCOUNT] = result
-      if result is not previous and result.last_error is None and entry_id is not None:
-        account_data.pop(ACCOUNT_REFRESH_REAUTH, None)
-        flows = hass.config_entries.flow
-        for flow in flows.async_progress_by_handler(DOMAIN, match_context={
-          "source": SOURCE_REAUTH, "entry_id": entry_id, ACCOUNT_REFRESH_REAUTH: True,
-        }):
-          flows.async_abort(flow["flow_id"])
+      if result is not previous and result.last_error is None:
+        if entry_id is not None:
+          account_data.pop(ACCOUNT_REFRESH_REAUTH, None)
+          flows = hass.config_entries.flow
+          for flow in flows.async_progress_by_handler(DOMAIN, match_context={
+            "source": SOURCE_REAUTH, "entry_id": entry_id, ACCOUNT_REFRESH_REAUTH: True,
+          }):
+            flows.async_abort(flow["flow_id"])
+        await async_save_cached_account(hass, account_id, result.account)
 
     return result
 
@@ -289,8 +301,7 @@ async def async_setup_account_info_coordinator(hass, account_id: str, entry_id: 
     _LOGGER,
     name=f"update_account-{account_id}",
     update_method=async_update_account_data,
-    # Because of how we're using the data, we'll update every minute, but we will only actually retrieve
-    # data every 30 minutes
+    # The result controls the API request schedule independently of the poll interval.
     update_interval=timedelta(seconds=COORDINATOR_REFRESH_IN_SECONDS),
     always_update=True
   )

@@ -1,5 +1,6 @@
 import voluptuous as vol
 import logging
+from uuid import uuid4
 
 from homeassistant.util.dt import (utcnow)
 from homeassistant.config_entries import (ConfigFlow)
@@ -42,6 +43,7 @@ from .const import (
   CONFIG_MAIN_LIVE_GAS_CONSUMPTION_REFRESH_IN_MINUTES,
   CONFIG_MAIN_PRICE_CAP_SETTINGS,
   CONFIG_MAIN_SUPPORTS_LIVE_CONSUMPTION,
+  CONFIG_TARIFF_COMPARISON_ENTITY_KEY,
   CONFIG_TARIFF_COMPARISON_MPAN_MPRN,
   CONFIG_TARIFF_COMPARISON_NAME,
   CONFIG_TARIFF_COMPARISON_PRODUCT_CODE,
@@ -513,6 +515,7 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
     errors = await async_validate_tariff_comparison_config(user_input, account_info.account, now, self.hass.data[DOMAIN][account_id][DATA_CLIENT]) if user_input is not None else {}
 
     if len(errors) < 1 and user_input is not None:
+      user_input[CONFIG_TARIFF_COMPARISON_ENTITY_KEY] = uuid4().hex
       user_input[CONFIG_KIND] = CONFIG_KIND_TARIFF_COMPARISON
       user_input[CONFIG_ACCOUNT_ID] = account_id
       return self.async_create_entry(
@@ -545,6 +548,8 @@ class OctopusEnergyConfigFlow(ConfigFlow, domain=DOMAIN):
       return self.async_abort(reason="account_not_found")
     
     if user_input is not None:
+      # Keep existing entity IDs when a comparison is renamed.
+      config.setdefault(CONFIG_TARIFF_COMPARISON_ENTITY_KEY, config[CONFIG_TARIFF_COMPARISON_NAME])
       config.update(user_input)
 
     now = utcnow()

@@ -24,17 +24,16 @@ async def async_get_home_pro_consumption(
   current_date: datetime,
   client: OctopusEnergyHomeProApiClient,
   is_electricity: bool,
-  previous_consumption: CurrentConsumptionCoordinatorResult
+  previous_consumption: CurrentConsumptionCoordinatorResult | None
 ):
   if previous_consumption is None or current_date >= previous_consumption.next_refresh:
     
     try:
       data = await client.async_get_consumption(is_electricity)
-      if data is not None:
+      if data:
         _LOGGER.debug(f'Retrieved current consumption data from home pro for {"electricity" if is_electricity else "gas"}')
-      return CurrentConsumptionCoordinatorResult(
-        current_date, 1, REFRESH_RATE_IN_MINUTES_HOME_PRO_CONSUMPTION,
-        data if data is not None else (previous_consumption.data if previous_consumption is not None else None),
+      return CurrentConsumptionCoordinatorResult.from_poll(
+        current_date, REFRESH_RATE_IN_MINUTES_HOME_PRO_CONSUMPTION, data, previous_consumption
       )
     except Exception as e:
       if isinstance(e, ApiException) == False:
@@ -46,7 +45,9 @@ async def async_get_home_pro_consumption(
           previous_consumption.last_evaluated,
           previous_consumption.request_attempts + 1,
           REFRESH_RATE_IN_MINUTES_HOME_PRO_CONSUMPTION,
-          previous_consumption.data
+          previous_consumption.data,
+          last_error=e,
+          last_retrieved=previous_consumption.last_retrieved,
         )
 
         if (result.request_attempts == 2):
@@ -57,7 +58,8 @@ async def async_get_home_pro_consumption(
           current_date - timedelta(minutes=REFRESH_RATE_IN_MINUTES_HOME_PRO_CONSUMPTION),
           2,
           REFRESH_RATE_IN_MINUTES_HOME_PRO_CONSUMPTION,
-          None
+          None,
+          last_error=e,
         )
         
         _LOGGER.warning(f'Failed to retrieve current consumption data from home pro data. See diagnostics sensor for more information.')

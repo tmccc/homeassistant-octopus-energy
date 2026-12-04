@@ -21,6 +21,7 @@ from custom_components.octopus_energy.coordinators.previous_consumption_and_rate
 )
 from custom_components.octopus_energy.octoplus import OctoplusSessionConsumptionDate
 from custom_components.octopus_energy.utils import Tariff, get_off_peak_cost
+from custom_components.octopus_energy.utils.consumption import calculate_current_consumption
 from custom_components.octopus_energy.utils.rate_information import get_unique_rates
 
 
@@ -96,7 +97,10 @@ async def test_previous_day_coordinator_fetches_enough_rows_for_dst_and_today(en
 async def test_empty_live_poll_keeps_last_readings_and_advances_refresh(home_pro):
   current = datetime(2026, 12, 4, tzinfo=timezone.utc)
   refresh_interval = REFRESH_RATE_IN_MINUTES_HOME_PRO_CONSUMPTION if home_pro else 15
-  old = CurrentConsumptionCoordinatorResult(current - timedelta(hours=1), 1, refresh_interval, intervals(current, 1))
+  yesterday = current - timedelta(hours=1)
+  old = CurrentConsumptionCoordinatorResult(yesterday, 1, refresh_interval, [
+    {"start": yesterday, "end": yesterday + HALF_HOUR, "consumption": 2.75},
+  ])
   fetch = AsyncMock(return_value=None)
   client = Mock(async_get_consumption=fetch, async_get_smart_meter_consumption=fetch)
 
@@ -107,9 +111,19 @@ async def test_empty_live_poll_keeps_last_readings_and_advances_refresh(home_pro
 
   result = await poll(current, old)
   assert result.last_evaluated == current
+  assert result.last_retrieved == yesterday
   assert result.data == old.data
   assert await poll(current + timedelta(seconds=1), result) is result
   fetch.assert_awaited_once()
+  if not home_pro:
+    usage = calculate_current_consumption(current, result, 0.1, yesterday, 2.75)
+    assert usage.state == usage.total_consumption == 0
+    assert usage.data_last_retrieved == yesterday
+
+    fetch.return_value = [{"start": current, "end": current + HALF_HOUR, "consumption": 0.45}]
+    refreshed = await poll(current + timedelta(minutes=refresh_interval), result)
+    usage = calculate_current_consumption(refreshed.last_evaluated, refreshed, usage.state, usage.last_evaluated, usage.total_consumption)
+    assert usage.state == usage.total_consumption == 0.45
 
 
 @pytest.mark.asyncio

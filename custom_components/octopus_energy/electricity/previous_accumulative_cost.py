@@ -41,6 +41,7 @@ class OctopusEnergyPreviousAccumulativeElectricityCost(CoordinatorEntity, Octopu
     self._hass = hass
     self._state = None
     self._last_reset = None
+    self._priced_inputs = None
     self._peak_type = peak_type
 
     OctopusEnergyElectricitySensor.__init__(self, hass, meter, point)
@@ -126,13 +127,24 @@ class OctopusEnergyPreviousAccumulativeElectricityCost(CoordinatorEntity, Octopu
     if current is not None and self._peak_type is not None:
       unique_rates = get_unique_rates(current, rate_data)
       unique_rate_index = get_rate_index(len(unique_rates), self._peak_type)
-      target_rate = unique_rates[unique_rate_index] if unique_rate_index is not None else None
+      if unique_rate_index is None:
+        self._state = None
+        self._attributes = {}
+        self._priced_inputs = None
+        return
+      target_rate = unique_rates[unique_rate_index]
+
+    price_inputs = (consumption_data, rate_data, standing_charge)
+    last_reset = self._last_reset
+    if current == last_reset and price_inputs != self._priced_inputs:
+      # Dispatch corrections can change prices for a day already published to Recorder.
+      last_reset = None
 
     consumption_and_cost = calculate_electricity_consumption_and_cost(
       consumption_data,
       rate_data,
       standing_charge if target_rate is None else 0,
-      self._last_reset,
+      last_reset,
       target_rate=target_rate
     )
 
@@ -153,6 +165,7 @@ class OctopusEnergyPreviousAccumulativeElectricityCost(CoordinatorEntity, Octopu
 
       self._last_reset = consumption_and_cost["last_reset"]
       self._state = consumption_and_cost["total_cost"]
+      self._priced_inputs = price_inputs
 
       self._attributes = {
         "mpan": self._mpan,

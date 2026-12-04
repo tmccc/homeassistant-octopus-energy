@@ -1,5 +1,6 @@
 """Regression tests for established Octopus features and their provider schemas."""
 
+from datetime import datetime, timezone
 import json
 
 from graphql import build_schema, parse, validate
@@ -17,11 +18,13 @@ from .test_graphql_transport import mock_client, response
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "query", "root"), [
-  ("async_join_octoplus_saving_session", backend_octoplus_saving_session_join_mutation, "joinSavingSessionsEvent"),
-  ("async_redeem_weekend_happy_hour", backend_redeem_weekend_happy_hour_mutation, "bookSavingSessionsWeekendHappyHourEvent"),
+@pytest.mark.parametrize(("method", "query", "root", "confirmation"), [
+  ("async_join_octoplus_saving_session", backend_octoplus_saving_session_join_mutation,
+   "joinSavingSessionsEvent", {"joinedEventCodes": ["EVENT-TEST-01"]}),
+  ("async_redeem_weekend_happy_hour", backend_redeem_weekend_happy_hour_mutation,
+   "bookSavingSessionsWeekendHappyHourEvent", {"bookedEvent": {"eventId": "EVENT-ID"}}),
 ])
-async def test_event_code_is_sent_only_as_a_graphql_variable(monkeypatch, method, query, root):
+async def test_event_code_is_sent_only_as_a_graphql_variable(monkeypatch, method, query, root, confirmation):
   client, session = mock_client(monkeypatch, authenticated=True)
   session.post.return_value.__aenter__.return_value = response(200, json.dumps({"data": {root: {}}}))
   operation = getattr(client, method)
@@ -30,6 +33,10 @@ async def test_event_code_is_sent_only_as_a_graphql_variable(monkeypatch, method
   assert not invalid.is_successful and invalid.errors
   session.post.assert_not_called()
 
+  unconfirmed = await operation("A-FIXTURE0", "EVENT-TEST-01")
+  assert not unconfirmed.is_successful
+
+  session.post.return_value.__aenter__.return_value = response(200, json.dumps({"data": {root: confirmation}}))
   joined = await operation("A-FIXTURE0", "EVENT-TEST-01")
   assert joined.is_successful
   payload = session.post.call_args.kwargs["json"]
@@ -38,6 +45,55 @@ async def test_event_code_is_sent_only_as_a_graphql_variable(monkeypatch, method
   definition, = parse(query).definitions
   field, = definition.selection_set.selections
   assert field.name.value == root
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redeemed,success", [(None, False), (0, False), (8, True)])
+async def test_points_redemption_requires_confirmation(monkeypatch, redeemed, success):
+  client, session = mock_client(monkeypatch, authenticated=True)
+  data = {"redeemLoyaltyPointsForAccountCredit": {"pointsRedeemed": redeemed}}
+  session.post.return_value.__aenter__.return_value = response(200, json.dumps({"data": data}))
+
+  result = await client.async_redeem_octoplus_points_into_account_credit("A-FIXTURE0", 8)
+
+  assert result.is_successful is success
+
+
+@pytest.mark.asyncio
+async def test_account_accepts_nullable_graphql_fields(monkeypatch):
+  client, session = mock_client(monkeypatch, authenticated=True)
+  agreement = {"validFrom": None, "validTo": None, "tariff": None}
+  data = {
+    "octoplusAccountInfo": None,
+    "properties": None,
+    "account": {
+      "electricityAgreements": [{"meterPoint": {"mpan": "fixture-mpan", "agreements": [agreement]}}],
+      "gasAgreements": [{"meterPoint": {"mprn": "fixture-mprn", "agreements": [agreement]}}],
+    },
+  }
+  session.post.return_value.__aenter__.return_value = response(200, json.dumps({"data": data}))
+
+  account = await client.async_get_account("A-FIXTURE0")
+
+  assert account["octoplus_enrolled"] is False and account["property_ids"] == []
+  for fuel in ("electricity", "gas"):
+    assert account[f"{fuel}_meter_points"][0]["agreements"] == [
+      {"start": None, "end": None, "product_code": None, "tariff_code": None},
+    ]
+
+
+def test_property_mapping_only_includes_current_occupancies_once(monkeypatch):
+  client, _ = mock_client(monkeypatch, authenticated=True)
+  monkeypatch.setattr("custom_components.octopus_energy.api_client.now", lambda: datetime(2026, 12, 4, tzinfo=timezone.utc))
+  current = {"effectiveFrom": "2026-12-01T00:00:00Z", "effectiveTo": "2026-12-05T00:00:00Z"}
+  properties = [
+    {"id": "current", "occupancyPeriods": [current, current]},
+    {"id": "expired", "occupancyPeriods": [{"effectiveTo": "2026-12-04T00:00:00Z"}]},
+    {"id": "future", "occupancyPeriods": [{"effectiveFrom": "2026-12-05T00:00:00Z", "effectiveTo": None}]},
+    {"id": "open", "occupancyPeriods": [{"effectiveTo": None}]},
+  ]
+
+  assert client.map_properties(properties) == ["current", "open"]
 
 
 def test_intelligent_device_query_works_without_retired_catalog_fields():

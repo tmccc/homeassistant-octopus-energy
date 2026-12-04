@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from unittest import mock
 import pytest
 
@@ -6,20 +7,24 @@ from custom_components.octopus_energy.api_client import OctopusEnergyApiClient
 from custom_components.octopus_energy.coordinators.previous_consumption_and_rates import PreviousConsumptionCoordinatorResult, async_enhance_with_historic_consumption
 from tests.integration import create_consumption_data, create_rate_data
 
+def uk_midnight(day):
+  return datetime.fromisoformat(day).replace(tzinfo=ZoneInfo("Europe/London")).astimezone(timezone.utc)
+
+
 @pytest.mark.asyncio
 async def test_when_data_last_updated_is_equal_to_previous_data_then_existing_data_returned():
   # Arrange
-  current = datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")
+  current = uk_midnight("2024-09-18")
   data = PreviousConsumptionCoordinatorResult(
     current - timedelta(days=1),
     1,
     create_consumption_data(
-      datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")
+      uk_midnight("2024-09-17"),
+      uk_midnight("2024-09-18")
     ),
     create_rate_data(
-      datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
+      uk_midnight("2024-09-17"),
+      uk_midnight("2024-09-18"),
       [1, 2]
     ),
     10.1
@@ -28,12 +33,12 @@ async def test_when_data_last_updated_is_equal_to_previous_data_then_existing_da
     current - timedelta(days=1),
     1,
     create_consumption_data(
-      datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")
+      uk_midnight("2024-09-17"),
+      uk_midnight("2024-09-18")
     ),
     create_rate_data(
-      datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
+      uk_midnight("2024-09-17"),
+      uk_midnight("2024-09-18"),
       [1, 2]
     ),
     10.1
@@ -90,17 +95,17 @@ async def test_when_data_last_updated_is_equal_to_previous_data_then_existing_da
 ])
 async def test_when_data_last_updated_is_not_equal_to_previous_data_then_new_data_returned(include_historic_weekday_data: bool, include_historic_weekend_data: bool):
   # Arrange
-  current = datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")
+  current = uk_midnight("2024-09-18")
   data = PreviousConsumptionCoordinatorResult(
     current - timedelta(days=1),
     1,
     create_consumption_data(
-      datetime.strptime("2024-09-15T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")
+      uk_midnight("2024-09-15"),
+      uk_midnight("2024-09-18")
     ),
     create_rate_data(
-      datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
+      uk_midnight("2024-09-17"),
+      uk_midnight("2024-09-18"),
       [1, 2]
     ),
     10.1
@@ -109,17 +114,17 @@ async def test_when_data_last_updated_is_not_equal_to_previous_data_then_new_dat
     current - timedelta(days=2),
     1,
     create_consumption_data(
-      datetime.strptime("2024-09-15T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")
+      uk_midnight("2024-09-15"),
+      uk_midnight("2024-09-18")
     ),
     create_rate_data(
-      datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
+      uk_midnight("2024-09-17"),
+      uk_midnight("2024-09-18"),
       [1, 2]
     ),
     10.1,
-    historic_weekday_consumption=create_consumption_data(datetime.strptime("2024-08-01T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-08-02T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")) if include_historic_weekday_data else None,
-    historic_weekend_consumption=create_consumption_data(datetime.strptime("2024-08-01T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-08-02T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")) if include_historic_weekend_data else None
+    historic_weekday_consumption=create_consumption_data(uk_midnight("2024-08-01"), uk_midnight("2024-08-02")) if include_historic_weekday_data else None,
+    historic_weekend_consumption=create_consumption_data(uk_midnight("2024-08-01"), uk_midnight("2024-08-02")) if include_historic_weekend_data else None
   )
   identifier = "identifier"
   serial_number = "serial_number"
@@ -132,7 +137,7 @@ async def test_when_data_last_updated_is_not_equal_to_previous_data_then_new_dat
       load_weekday_called = True
     else:
       load_weekend_called = True
-    return create_consumption_data(datetime.strptime("2024-08-01T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-08-02T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"))
+    return create_consumption_data(uk_midnight("2024-08-01"), uk_midnight("2024-08-02"))
   
   saved_weekday_consumptions: list = []
   saved_weekend_consumptions: list = []
@@ -158,29 +163,29 @@ async def test_when_data_last_updated_is_not_equal_to_previous_data_then_new_dat
     return create_consumption_data(period_from, period_to)
   
   expected_missing_weekday_times = [
-    { "start": datetime.strptime("2024-09-13T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-14T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-12T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-13T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-11T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-12T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-10T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-11T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-09T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-10T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-06T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-07T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-05T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-06T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-04T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-05T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-03T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-04T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-02T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-03T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-08-30T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-08-31T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-08-29T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-08-30T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-08-28T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-08-29T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
+    { "start": uk_midnight("2024-09-13"), "end": uk_midnight("2024-09-14") },
+    { "start": uk_midnight("2024-09-12"), "end": uk_midnight("2024-09-13") },
+    { "start": uk_midnight("2024-09-11"), "end": uk_midnight("2024-09-12") },
+    { "start": uk_midnight("2024-09-10"), "end": uk_midnight("2024-09-11") },
+    { "start": uk_midnight("2024-09-09"), "end": uk_midnight("2024-09-10") },
+    { "start": uk_midnight("2024-09-06"), "end": uk_midnight("2024-09-07") },
+    { "start": uk_midnight("2024-09-05"), "end": uk_midnight("2024-09-06") },
+    { "start": uk_midnight("2024-09-04"), "end": uk_midnight("2024-09-05") },
+    { "start": uk_midnight("2024-09-03"), "end": uk_midnight("2024-09-04") },
+    { "start": uk_midnight("2024-09-02"), "end": uk_midnight("2024-09-03") },
+    { "start": uk_midnight("2024-08-30"), "end": uk_midnight("2024-08-31") },
+    { "start": uk_midnight("2024-08-29"), "end": uk_midnight("2024-08-30") },
+    { "start": uk_midnight("2024-08-28"), "end": uk_midnight("2024-08-29") },
   ]
   
   expected_missing_weekend_times = [
-    { "start": datetime.strptime("2024-09-14T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-15T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-08T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-09T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-07T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-08T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-09-01T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-02T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-08-31T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-01T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-08-25T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-08-26T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-    { "start": datetime.strptime("2024-08-24T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-08-25T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
+    { "start": uk_midnight("2024-09-14"), "end": uk_midnight("2024-09-15") },
+    { "start": uk_midnight("2024-09-08"), "end": uk_midnight("2024-09-09") },
+    { "start": uk_midnight("2024-09-07"), "end": uk_midnight("2024-09-08") },
+    { "start": uk_midnight("2024-09-01"), "end": uk_midnight("2024-09-02") },
+    { "start": uk_midnight("2024-08-31"), "end": uk_midnight("2024-09-01") },
+    { "start": uk_midnight("2024-08-25"), "end": uk_midnight("2024-08-26") },
+    { "start": uk_midnight("2024-08-24"), "end": uk_midnight("2024-08-25") },
   ]
 
   # Act
@@ -223,8 +228,8 @@ async def test_when_data_last_updated_is_not_equal_to_previous_data_then_new_dat
     expected_missing_weekday_times.sort(key=lambda x: (x["start"].timestamp(), x["start"].fold))
 
     expected_weekday_times = expected_missing_weekday_times + [
-      { "start": datetime.strptime("2024-09-16T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") }
+      { "start": uk_midnight("2024-09-16"), "end": uk_midnight("2024-09-17") },
+      { "start": uk_midnight("2024-09-17"), "end": uk_midnight("2024-09-18") }
     ]
 
     for i in range(len(expected_weekday_times)):
@@ -239,7 +244,7 @@ async def test_when_data_last_updated_is_not_equal_to_previous_data_then_new_dat
     expected_missing_weekend_times.sort(key=lambda x: (x["start"].timestamp(), x["start"].fold))
 
     expected_weekend_times = expected_missing_weekend_times + [
-      { "start": datetime.strptime("2024-09-15T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-16T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") }
+      { "start": uk_midnight("2024-09-15"), "end": uk_midnight("2024-09-16") }
     ]
 
     for i in range(len(expected_weekend_times)):
@@ -259,32 +264,32 @@ async def test_when_data_last_updated_is_not_equal_to_previous_data_then_new_dat
 ])
 async def test_when_no_data_is_missing_then_consumption_data_is_not_saved(include_historic_weekday_data: bool, include_historic_weekend_data: bool):
   # Arrange
-  current = datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")
+  current = uk_midnight("2024-09-18")
 
   existing_weekday_consumption_data = (
-    create_consumption_data(datetime.strptime("2024-08-28T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-08-31T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")) +
-    create_consumption_data(datetime.strptime("2024-09-02T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-09-07T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")) +
-    create_consumption_data(datetime.strptime("2024-09-09T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-09-14T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")) +
-    create_consumption_data(datetime.strptime("2024-09-16T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"))
+    create_consumption_data(uk_midnight("2024-08-28"), uk_midnight("2024-08-31")) +
+    create_consumption_data(uk_midnight("2024-09-02"), uk_midnight("2024-09-07")) +
+    create_consumption_data(uk_midnight("2024-09-09"), uk_midnight("2024-09-14")) +
+    create_consumption_data(uk_midnight("2024-09-16"), uk_midnight("2024-09-18"))
   )
 
   existing_weekend_consumption_data = (
-    create_consumption_data(datetime.strptime("2024-08-24T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-08-26T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")) +
-    create_consumption_data(datetime.strptime("2024-08-31T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-09-02T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")) +
-    create_consumption_data(datetime.strptime("2024-09-07T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-09-09T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")) +
-    create_consumption_data(datetime.strptime("2024-09-14T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-09-16T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"))
+    create_consumption_data(uk_midnight("2024-08-24"), uk_midnight("2024-08-26")) +
+    create_consumption_data(uk_midnight("2024-08-31"), uk_midnight("2024-09-02")) +
+    create_consumption_data(uk_midnight("2024-09-07"), uk_midnight("2024-09-09")) +
+    create_consumption_data(uk_midnight("2024-09-14"), uk_midnight("2024-09-16"))
   )
 
   data = PreviousConsumptionCoordinatorResult(
     current - timedelta(days=1),
     1,
     create_consumption_data(
-      datetime.strptime("2024-09-15T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")
+      uk_midnight("2024-09-15"),
+      uk_midnight("2024-09-18")
     ),
     create_rate_data(
-      datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
+      uk_midnight("2024-09-17"),
+      uk_midnight("2024-09-18"),
       [1, 2]
     ),
     10.1,
@@ -295,12 +300,12 @@ async def test_when_no_data_is_missing_then_consumption_data_is_not_saved(includ
     current - timedelta(days=2),
     1,
     create_consumption_data(
-      datetime.strptime("2024-09-15T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z")
+      uk_midnight("2024-09-15"),
+      uk_midnight("2024-09-18")
     ),
     create_rate_data(
-      datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
-      datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"),
+      uk_midnight("2024-09-17"),
+      uk_midnight("2024-09-18"),
       [1, 2]
     ),
     10.1,
@@ -318,7 +323,7 @@ async def test_when_no_data_is_missing_then_consumption_data_is_not_saved(includ
       load_weekday_called = True
     else:
       load_weekend_called = True
-    return create_consumption_data(datetime.strptime("2024-08-01T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), datetime.strptime("2024-08-02T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"))
+    return create_consumption_data(uk_midnight("2024-08-01"), uk_midnight("2024-08-02"))
   
   save_weekday_called = False
   save_weekend_called = False
@@ -368,21 +373,21 @@ async def test_when_no_data_is_missing_then_consumption_data_is_not_saved(includ
     assert len(result.historic_weekday_consumption) == 48 * 15
 
     expected_weekday_times = [
-      { "start": datetime.strptime("2024-08-28T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-08-29T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-08-29T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-08-30T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-08-30T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-08-31T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-02T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-03T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-03T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-04T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-04T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-05T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-05T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-06T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-06T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-07T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-09T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-10T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-10T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-11T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-11T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-12T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-12T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-13T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-13T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-14T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-16T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-17T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-18T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
+      { "start": uk_midnight("2024-08-28"), "end": uk_midnight("2024-08-29") },
+      { "start": uk_midnight("2024-08-29"), "end": uk_midnight("2024-08-30") },
+      { "start": uk_midnight("2024-08-30"), "end": uk_midnight("2024-08-31") },
+      { "start": uk_midnight("2024-09-02"), "end": uk_midnight("2024-09-03") },
+      { "start": uk_midnight("2024-09-03"), "end": uk_midnight("2024-09-04") },
+      { "start": uk_midnight("2024-09-04"), "end": uk_midnight("2024-09-05") },
+      { "start": uk_midnight("2024-09-05"), "end": uk_midnight("2024-09-06") },
+      { "start": uk_midnight("2024-09-06"), "end": uk_midnight("2024-09-07") },
+      { "start": uk_midnight("2024-09-09"), "end": uk_midnight("2024-09-10") },
+      { "start": uk_midnight("2024-09-10"), "end": uk_midnight("2024-09-11") },
+      { "start": uk_midnight("2024-09-11"), "end": uk_midnight("2024-09-12") },
+      { "start": uk_midnight("2024-09-12"), "end": uk_midnight("2024-09-13") },
+      { "start": uk_midnight("2024-09-13"), "end": uk_midnight("2024-09-14") },
+      { "start": uk_midnight("2024-09-16"), "end": uk_midnight("2024-09-17") },
+      { "start": uk_midnight("2024-09-17"), "end": uk_midnight("2024-09-18") },
     ]
 
     for i in range(len(expected_weekday_times)):
@@ -396,14 +401,14 @@ async def test_when_no_data_is_missing_then_consumption_data_is_not_saved(includ
     assert len(result.historic_weekend_consumption) == 48 * 8
 
     expected_weekend_times = [
-      { "start": datetime.strptime("2024-08-24T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-08-25T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-08-25T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-08-26T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-08-31T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-01T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-01T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-02T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-07T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-08T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-08T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-09T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-14T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-15T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
-      { "start": datetime.strptime("2024-09-15T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z"), "end": datetime.strptime("2024-09-16T00:00:00Z", "%Y-%m-%dT%H:%M:%S%z") },
+      { "start": uk_midnight("2024-08-24"), "end": uk_midnight("2024-08-25") },
+      { "start": uk_midnight("2024-08-25"), "end": uk_midnight("2024-08-26") },
+      { "start": uk_midnight("2024-08-31"), "end": uk_midnight("2024-09-01") },
+      { "start": uk_midnight("2024-09-01"), "end": uk_midnight("2024-09-02") },
+      { "start": uk_midnight("2024-09-07"), "end": uk_midnight("2024-09-08") },
+      { "start": uk_midnight("2024-09-08"), "end": uk_midnight("2024-09-09") },
+      { "start": uk_midnight("2024-09-14"), "end": uk_midnight("2024-09-15") },
+      { "start": uk_midnight("2024-09-15"), "end": uk_midnight("2024-09-16") },
     ]
 
     for i in range(len(expected_weekend_times)):

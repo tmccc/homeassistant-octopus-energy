@@ -60,7 +60,7 @@ def get_active_tariff(utcnow: datetime, agreements):
 
   # Find our latest agreement
   for agreement in agreements:
-    if agreement["tariff_code"] is None:
+    if agreement["tariff_code"] is None or agreement["start"] is None:
       continue
 
     valid_from = as_utc(parse_datetime(agreement["start"]))

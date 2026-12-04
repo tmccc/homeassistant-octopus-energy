@@ -18,6 +18,7 @@ from .const import (
   CONFIG_MAIN_API_KEY,
   CONFIG_MAIN_HOME_PRO_ADDRESS,
   CONFIG_MAIN_HOME_PRO_API_KEY,
+  CONFIG_TARIFF_COMPARISON_MPAN_MPRN,
   DATA_ACCOUNT,
   DOMAIN,
 
@@ -31,6 +32,7 @@ _LOGGER = logging.getLogger(__name__)
 CONFIG_SENSITIVE = {
   CONFIG_ACCOUNT_ID, CONFIG_MAIN_API_KEY, CONFIG_MAIN_HOME_PRO_ADDRESS,
   CONFIG_MAIN_HOME_PRO_API_KEY, CONFIG_COST_TRACKER_MPAN, CONFIG_COST_TRACKER_TARGET_ENTITY_ID,
+  CONFIG_TARIFF_COMPARISON_MPAN_MPRN,
 }
 
 async def async_get_device_consumption_data(client: OctopusEnergyApiClient, device_id: str):
@@ -163,7 +165,7 @@ async def async_get_diagnostics(client: OctopusEnergyApiClient, account_id: str,
       redacted_mappings[str(heat_pump_id)] = key
       try:
         heat_pump = await client.async_get_heat_pump_configuration_and_status(account_id, heat_pump_id)
-        heat_pumps[key] = heat_pump.dict() if heat_pump is not None else "Not found"
+        heat_pumps[key] = async_redact_data(heat_pump.dict(), {"serialNumber"}) if heat_pump is not None else "Not found"
       except ApiException:
         heat_pumps[key] = "Failed to retrieve"
 

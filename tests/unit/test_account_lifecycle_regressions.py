@@ -20,6 +20,7 @@ import pytest_asyncio
 from custom_components import octopus_energy
 from custom_components.octopus_energy import config_flow
 from custom_components.octopus_energy.api_client import AuthenticationException, ConnectionException, ServerException
+from custom_components.octopus_energy.api_client.intelligent_device import IntelligentDevice
 from custom_components.octopus_energy.const import (
   CONFIG_ACCOUNT_ID,
   CONFIG_COST_TRACKER_NAME,
@@ -31,10 +32,11 @@ from custom_components.octopus_energy.const import (
   DATA_ACCOUNT,
   DATA_ACCOUNT_COORDINATOR,
   DATA_CLIENT,
+  DATA_INTELLIGENT_DEVICE_COORDINATOR,
   DATA_INTELLIGENT_DEVICES,
   DOMAIN,
 )
-from custom_components.octopus_energy.coordinators import account
+from custom_components.octopus_energy.coordinators import account, intelligent_device
 from custom_components.octopus_energy.cost_tracker.base import get_cost_tracker_unique_id
 
 
@@ -139,6 +141,106 @@ async def test_account_loads_without_intelligent_devices_when_the_api_and_cache_
   assert hass.data[DOMAIN][ACCOUNT][DATA_INTELLIGENT_DEVICES].devices == []
   assert hass.data[DOMAIN][ACCOUNT][DATA_CLIENT] is client
   client.async_get_intelligent_devices.assert_awaited_once_with(ACCOUNT)
+
+
+@pytest.mark.asyncio
+async def test_first_intelligent_device_is_discovered_saved_and_reloads_once(hass, monkeypatch):
+  device = IntelligentDevice("fixture-vehicle", "TESLA", "Tesla", "Model 3", 50, None, "ELECTRIC_VEHICLES")
+  client = SimpleNamespace(
+    async_get_account=AsyncMock(return_value=EMPTY_ACCOUNT),
+    async_get_intelligent_devices=AsyncMock(side_effect=[[], [device]]),
+    async_close=AsyncMock(),
+  )
+  monkeypatch.setattr(octopus_energy, "OctopusEnergyApiClient", Mock(return_value=client))
+  monkeypatch.setattr(octopus_energy, "async_setup_power_up_down_coordinators", AsyncMock())
+  reload = Mock()
+  monkeypatch.setattr(hass.config_entries, "async_schedule_reload", reload)
+  entry = config_entry(hass, CONFIG_KIND_ACCOUNT, **{CONFIG_MAIN_API_KEY: "fixture-key"})
+
+  await setup_entry(hass, monkeypatch, entry)
+
+  runtime = hass.data[DOMAIN][ACCOUNT]
+  coordinator = runtime[DATA_INTELLIGENT_DEVICE_COORDINATOR]
+  assert coordinator._unsub_refresh is not None
+  assert runtime[DATA_INTELLIGENT_DEVICES].devices == []
+  current = runtime[DATA_INTELLIGENT_DEVICES].next_refresh + timedelta(minutes=1)
+  monkeypatch.setattr(intelligent_device, "now", lambda: current)
+  await coordinator.async_refresh()
+  await coordinator.async_refresh()
+
+  assert runtime[DATA_INTELLIGENT_DEVICES].devices == [device]
+  cached, = await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT)
+  assert cached.to_dict() == device.to_dict()
+  assert client.async_get_intelligent_devices.await_count == 2
+  reload.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_startup_account_cache_retries_soon_and_persists_live_recovery(hass, monkeypatch):
+  live_account = {**EMPTY_ACCOUNT, "snapshot": "new"}
+  client = SimpleNamespace(
+    async_get_account=AsyncMock(side_effect=[ConnectionException("fixture outage"), live_account]),
+    async_get_intelligent_devices=AsyncMock(return_value=[]),
+    async_close=AsyncMock(),
+  )
+  await octopus_energy.async_save_cached_account(hass, ACCOUNT, EMPTY_ACCOUNT)
+  monkeypatch.setattr(octopus_energy, "OctopusEnergyApiClient", Mock(return_value=client))
+  monkeypatch.setattr(octopus_energy, "async_setup_power_up_down_coordinators", AsyncMock())
+  entry = config_entry(hass, CONFIG_KIND_ACCOUNT, **{CONFIG_MAIN_API_KEY: "fixture-key"})
+
+  await setup_entry(hass, monkeypatch, entry)
+
+  runtime = hass.data[DOMAIN][ACCOUNT]
+  cached = runtime[DATA_ACCOUNT]
+  assert cached.account == EMPTY_ACCOUNT
+  assert isinstance(cached.last_error, ConnectionException)
+  assert cached.next_refresh <= cached.last_evaluated + timedelta(minutes=1)
+  monkeypatch.setattr(account, "now", lambda: cached.next_refresh)
+
+  await runtime[DATA_ACCOUNT_COORDINATOR].async_refresh()
+
+  assert runtime[DATA_ACCOUNT].account == live_account
+  assert runtime[DATA_ACCOUNT].last_error is None
+  assert await octopus_energy.async_load_cached_account(hass, ACCOUNT) == live_account
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discovery_failed", [False, True])
+async def test_startup_heat_pump_retry_caches_recovered_data_before_reload(hass, monkeypatch, discovery_failed):
+  euid = "fixture-heat-pump"
+  heat_pump = octopus_energy.mock_heat_pump_status_and_configuration()
+  client = SimpleNamespace(
+    async_get_account=AsyncMock(return_value={**EMPTY_ACCOUNT, "property_ids": ["fixture-property"]}),
+    async_get_intelligent_devices=AsyncMock(return_value=[]),
+    async_get_heat_pump_ids=AsyncMock(return_value=[euid]),
+    async_get_heat_pump_configuration_and_status=AsyncMock(return_value=heat_pump),
+    async_close=AsyncMock(),
+  )
+  if discovery_failed:
+    client.async_get_heat_pump_ids.side_effect = [ServerException("fixture outage"), [euid]]
+  else:
+    client.async_get_heat_pump_configuration_and_status.side_effect = [None, heat_pump]
+  monkeypatch.setattr(octopus_energy, "OctopusEnergyApiClient", Mock(return_value=client))
+  monkeypatch.setattr(octopus_energy, "async_setup_power_up_down_coordinators", AsyncMock())
+  cancel_retry = Mock()
+  schedule_retry = Mock(return_value=cancel_retry)
+  monkeypatch.setattr(octopus_energy, "async_track_time_interval", schedule_retry)
+  reload = Mock()
+  monkeypatch.setattr(hass.config_entries, "async_schedule_reload", reload)
+  entry = config_entry(hass, CONFIG_KIND_ACCOUNT, **{CONFIG_MAIN_API_KEY: "fixture-key"})
+
+  await setup_entry(hass, monkeypatch, entry)
+  assert entry.state is ConfigEntryState.LOADED
+  assert await octopus_energy.async_load_cached_heat_pump(hass, ACCOUNT, euid) is None
+  schedule_retry.assert_called_once()
+  retry = schedule_retry.call_args.args[1]
+
+  await retry(None)
+
+  assert await octopus_energy.async_load_cached_heat_pump(hass, ACCOUNT, euid) == heat_pump
+  assert await octopus_energy.async_load_cached_heat_pump_ids(hass, ACCOUNT) == [euid]
+  cancel_retry.assert_called_once()
+  reload.assert_called_once_with(entry.entry_id)
 
 
 async def setup_account_reauth(hass, monkeypatch):

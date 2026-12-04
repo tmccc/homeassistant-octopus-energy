@@ -139,6 +139,52 @@ async def test_mixed_daily_tracker_prices_only_new_period_data_before_rollover(m
 
 
 @pytest.mark.asyncio
+async def test_manual_tracker_keeps_a_restored_charge_after_its_tariff_leaves_the_rate_window(monkeypatch):
+  old = london("2026-12-01T08:30:00")
+  historic_charge = {**charge(old, timedelta(minutes=30), cost=1, consumption=4), "rate": 0.25}
+  tracker, _ = setup_restored_entity(monkeypatch, DAY, {
+    "last_reset": old.isoformat(), "tracked_charges": [historic_charge], "untracked_charges": [],
+    "total_consumption": 4,
+  }, value=1, manual=True)
+  tracker.coordinator = SimpleNamespace(data=SimpleNamespace(rates=[{
+    "start": CURRENT, "end": CURRENT + timedelta(minutes=30), "value_inc_vat": 40,
+  }]))
+  await tracker.async_added_to_hass()
+
+  await tracker._async_calculate_cost(SimpleNamespace(data={
+    "old_state": State("sensor.energy", "10"), "new_state": State("sensor.energy", "12"),
+  }))
+  assert tracker.native_value == 1.80
+  assert tracker.extra_state_attributes["total_consumption"] == 6
+  assert tracker.last_reset == old
+
+  await tracker.async_adjust_cost_tracker(old, 2)
+  assert tracker.native_value == 1.30
+  assert tracker.extra_state_attributes["total_consumption"] == 4
+  assert tracker.last_reset == old
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [WEEK, MONTH])
+async def test_rollup_only_adds_todays_share_of_a_manual_tracker(monkeypatch, kind):
+  yesterday = london("2026-12-03")
+  today = london("2026-12-04")
+  old = charge(yesterday, timedelta(minutes=30), cost=1, consumption=4)
+  new = charge(today, timedelta(minutes=30), cost=1, consumption=3)
+  tracker, _ = setup_restored_entity(monkeypatch, kind, {
+    "last_reset": yesterday.isoformat(), "accumulated_data": [old], "total_consumption": 4,
+  }, value=1, manual=True)
+  await tracker.async_added_to_hass()
+
+  await tracker._async_calculate_cost(SimpleNamespace(data={
+    "old_state": State("sensor.daily_cost", "1", {"manual_reset": True, "total_consumption": 4, "tracked_charges": [old]}),
+    "new_state": State("sensor.daily_cost", "2", {"manual_reset": True, "total_consumption": 7, "tracked_charges": [old, new]}),
+  }))
+  assert tracker.native_value == 2
+  assert tracker.extra_state_attributes["total_consumption"] == 7
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", [WEEK, MONTH])
 async def test_delayed_or_blank_daily_publication_does_not_overwrite_todays_total(monkeypatch, kind):
   yesterday = london("2026-12-03")

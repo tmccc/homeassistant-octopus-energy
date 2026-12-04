@@ -7,7 +7,7 @@ def get_account_info():
   return {
     "electricity_meter_points": [
       {
-        "mpan": 'elec-mpan',
+        "mpan": 'Elec-MPAN',
         "agreements": [
           {
             "start": "2023-08-01T00:00:00+01:00",
@@ -18,7 +18,7 @@ def get_account_info():
         ],
         "meters": [
           {
-            "serial_number": 'elec-sn',
+            "serial_number": 'Elec-SN',
             "is_export": True,
           }
         ]
@@ -26,7 +26,7 @@ def get_account_info():
     ],
     "gas_meter_points": [
       {
-        "mprn": 'gas-mprn',
+        "mprn": 'Gas-MPRN',
         "agreements": [
           {
             "start": "2023-08-13T00:00:00+01:00",
@@ -37,7 +37,7 @@ def get_account_info():
         ],
         "meters": [
           {
-            "serial_number": 'gas-sn'
+            "serial_number": 'Gas-SN'
           }
         ]
       }
@@ -66,45 +66,27 @@ def test_when_all_meters_have_valid_tariff_then_empty_list_returned():
   # Assert
   assert len(result) == 0
 
-def test_when_electricity_meter_have_valid_tariff_then_electricity_meters_returned():
-  # Arrange
-  now = datetime.strptime("2023-08-15T00:00:00+01:00", "%Y-%m-%dT%H:%M:%S%z")
-  account_info = get_account_info()
+def expected_series(base):
+  return {f"{base}{suffix}" for suffix in ("", "_off_peak", "_standard", "_peak")}
 
-  # Act
-  result = get_statistic_ids_to_remove(now, account_info)
 
-  # Assert
-  assert len(result) == 3
-  assert result[0] == "octopus_energy:electricity_elec-sn_elec-mpan_export_previous_accumulative_consumption"
-  assert result[1] == "octopus_energy:electricity_elec-sn_elec-mpan_export_previous_accumulative_cost"
-  assert result[2] == "octopus_energy:electricity_elec-sn_elec-mpan_previous_accumulative_cost"
+@pytest.mark.parametrize("export", [False, True])
+def test_inactive_electricity_meter_removes_only_its_cost_and_consumption_series(export):
+  now = datetime.fromisoformat("2023-08-15T00:00:00+01:00")
+  account = get_account_info()
+  account["electricity_meter_points"][0]["meters"][0]["is_export"] = export
 
-def test_when_gas_meter_have_valid_tariff_then_gas_meters_returned():
-  # Arrange
-  now = datetime.strptime("2023-08-12T00:00:00+01:00", "%Y-%m-%dT%H:%M:%S%z")
-  account_info = get_account_info()
+  export_suffix = "_export" if export else ""
+  base = f"octopus_energy:electricity_elec-sn_elec-mpan{export_suffix}_previous_accumulative"
+  expected = expected_series(f"{base}_consumption") | expected_series(f"{base}_cost")
+  if export:
+    expected.add("octopus_energy:electricity_elec-sn_elec-mpan_previous_accumulative_cost")
+  assert set(get_statistic_ids_to_remove(now, account)) == expected
 
-  # Act
-  result = get_statistic_ids_to_remove(now, account_info)
 
-  # Assert
-  assert len(result) == 2
-  assert result[0] == "octopus_energy:gas_gas-sn_gas-mprn_previous_accumulative_consumption"
-  assert result[1] == "octopus_energy:gas_gas-sn_gas-mprn_previous_accumulative_cost"
+def test_inactive_gas_meter_includes_kwh_and_leaves_active_electricity_alone():
+  now = datetime.fromisoformat("2023-08-12T00:00:00+01:00")
+  base = "octopus_energy:gas_gas-sn_gas-mprn_previous_accumulative"
+  expected = expected_series(f"{base}_consumption") | expected_series(f"{base}_consumption_kwh") | expected_series(f"{base}_cost")
 
-def test_when_electricity_and_gas_meter_have_valid_tariff_then_electricity_and_gas_meters_returned():
-  # Arrange
-  now = datetime.strptime("2023-09-02T00:00:00+01:00", "%Y-%m-%dT%H:%M:%S%z")
-  account_info = get_account_info()
-
-  # Act
-  result = get_statistic_ids_to_remove(now, account_info)
-
-  # Assert
-  assert len(result) == 5
-  assert result[0] == "octopus_energy:electricity_elec-sn_elec-mpan_export_previous_accumulative_consumption"
-  assert result[1] == "octopus_energy:electricity_elec-sn_elec-mpan_export_previous_accumulative_cost"
-  assert result[2] == "octopus_energy:electricity_elec-sn_elec-mpan_previous_accumulative_cost"
-  assert result[3] == "octopus_energy:gas_gas-sn_gas-mprn_previous_accumulative_consumption"
-  assert result[4] == "octopus_energy:gas_gas-sn_gas-mprn_previous_accumulative_cost"
+  assert set(get_statistic_ids_to_remove(now, get_account_info())) == expected

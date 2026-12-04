@@ -10,6 +10,7 @@ from custom_components.octopus_energy.api_client import ServerException
 from custom_components.octopus_energy.const import (
   CONFIG_ACCOUNT_ID, CONFIG_MAIN_HOME_PRO_ADDRESS, CONFIG_MAIN_HOME_PRO_API_KEY,
   CONFIG_MAIN_HOME_PRO_SETTINGS, DATA_ACCOUNT, DATA_CLIENT, DOMAIN,
+  CONFIG_TARIFF_COMPARISON_MPAN_MPRN,
 )
 from custom_components.octopus_energy.diagnostics import async_get_diagnostics
 
@@ -61,6 +62,7 @@ async def test_diagnostics_scopes_entities_and_redacts_account_and_home_pro_data
   first = "A-PERSONAL"
   entry = SimpleNamespace(entry_id="entry-one", data={
     CONFIG_ACCOUNT_ID: first,
+    CONFIG_TARIFF_COMPARISON_MPAN_MPRN: "private-meter-point",
     CONFIG_MAIN_HOME_PRO_SETTINGS: {
       CONFIG_MAIN_HOME_PRO_ADDRESS: "https://home-pro-private.invalid",
       CONFIG_MAIN_HOME_PRO_API_KEY: "private-home-pro-key",
@@ -70,7 +72,9 @@ async def test_diagnostics_scopes_entities_and_redacts_account_and_home_pro_data
     async_get_intelligent_devices=AsyncMock(side_effect=ServerException()),
     async_get_heat_pump_ids=AsyncMock(return_value=["private-heat-pump"]),
     async_get_heat_pump_configuration_and_status=AsyncMock(return_value=Mock(
-      **{"dict.return_value": {"euid": "private-heat-pump"}},
+      **{"dict.return_value": {"euid": "private-heat-pump", "heatPumpControllerConfiguration": {
+        "heatPump": {"serialNumber": "private-heat-pump-serial"},
+      }}},
     )),
   )
   account = {"id": first, "property_ids": ["private-property"], "electricity_meter_points": [], "gas_meter_points": []}
@@ -87,9 +91,11 @@ async def test_diagnostics_scopes_entities_and_redacts_account_and_home_pro_data
 
   reg_entries.assert_called_once_with(mock_reg, "entry-one")
   assert len(result["entities"]) == 1
-  assert result["heat_pumps"] == {"heat_pump_1": {"euid": "heat_pump_1"}}
+  assert result["heat_pumps"] == {"heat_pump_1": {"euid": "heat_pump_1", "heatPumpControllerConfiguration": {
+    "heatPump": {"serialNumber": "**REDACTED**"},
+  }}}
   assert result["intelligent_devices"] == []
   serialised = json.dumps(result, default=str).lower()
   for identifier in (first.lower(), "a_personal", "private_heat_pump", "private-heat-pump",
-                     "private-property", "home-pro-private.invalid", "private-home-pro-key"):
+                     "private-property", "home-pro-private.invalid", "private-home-pro-key", "private-meter-point"):
     assert identifier not in serialised

@@ -4,7 +4,7 @@ import aiohttp
 import logging
 from threading import RLock
 
-from ..api_client import AuthenticationException, RequestException, ServerException, TimeoutException
+from ..api_client import AuthenticationException, ConnectionException, RequestException, ServerException, TimeoutException
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,10 +86,14 @@ class OctopusEnergyHomeProApiClient:
             }]
         
         return None
-    
+
     except TimeoutError:
       _LOGGER.warning(f'Failed to connect. Timeout of {self._timeout} exceeded.')
       raise TimeoutException()
+    except (aiohttp.ClientError, OSError):
+      raise ConnectionException("Could not reach the Home Pro meter service") from None
+    except (KeyError, TypeError, ValueError, OverflowError):
+      raise RequestException("Home Pro returned an invalid meter reading", []) from None
     
   async def async_set_screen(self, value: str, animation_type: str, type: str, brightness: int, animation_interval: int):
     """Get the latest consumption"""
@@ -146,7 +150,7 @@ class OctopusEnergyHomeProApiClient:
     try:
       if text is not None and text != "":
         data_as_json = json.loads(text)
-    except:
-      raise Exception(f'Failed to extract response json: {url}; {text}')
+    except ValueError:
+      raise RequestException("Home Pro returned invalid JSON", []) from None
     
     return data_as_json

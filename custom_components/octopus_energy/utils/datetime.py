@@ -1,7 +1,10 @@
 import datetime
+from zoneinfo import ZoneInfo
 
 from homeassistant.util.dt import as_local, as_utc
 
+
+OCTOPUS_TIMEZONE = ZoneInfo("Europe/London")
 
 def local_day_bounds(current: datetime.datetime) -> tuple[datetime.datetime, datetime.datetime]:
   """Return the UTC boundaries of the local calendar day containing the given time."""

@@ -108,6 +108,8 @@ class OctopusEnergyOctoplusPoints(OctopusEnergyOctoplusSensor, RestoreSensor):
     result = await self._client.async_redeem_octoplus_points_into_account_credit(self._account_id, points_to_redeem)
     if not result.is_successful:
       raise ServiceValidationError((result.errors or ["Octopus could not redeem the points"])[0])
+    # A confirmed redemption invalidates the balance even if the following read fails.
+    self._attributes["redeemable_points"] = 0
     await self.async_refresh_points()
 
   async def async_refresh_points(self):

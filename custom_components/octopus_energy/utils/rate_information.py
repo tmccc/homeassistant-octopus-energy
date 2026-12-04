@@ -209,7 +209,7 @@ def get_rate_index(total_unique_rates: int, peak_type: str | None):
 
   if peak_type == "off_peak":
     return 0
-  if peak_type == "standard":
+  if peak_type == "standard" and total_unique_rates == 3:
     return 1
   if peak_type == "peak":
     if total_unique_rates == 2:

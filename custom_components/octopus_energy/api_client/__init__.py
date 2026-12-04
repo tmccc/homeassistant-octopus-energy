@@ -12,6 +12,7 @@ from datetime import (datetime, timedelta, time, timezone)
 
 from homeassistant.util.dt import (as_utc, now, as_local, parse_datetime, parse_date)
 from pydantic import ValidationError
+from yarl import URL
 
 from ..const import INTEGRATION_USER_AGENT, INTELLIGENT_DEVICE_KIND_ELECTRIC_VEHICLE_CHARGERS
 
@@ -66,6 +67,7 @@ account_query = '''query {{
   properties(accountNumber: "{account_id}") {{
       id
       occupancyPeriods {{
+              effectiveFrom
               effectiveTo
             }}
     }}
@@ -1050,8 +1052,8 @@ class OctopusEnergyApiClient:
       "agreements": list(map(lambda a: {
         "start": a["validFrom"],
         "end": a["validTo"],
-        "tariff_code": a["tariff"]["tariffCode"] if "tariff" in a and "tariffCode" in a["tariff"] else None,
-        "product_code": a["tariff"]["productCode"] if "tariff" in a and "productCode" in a["tariff"] else None,
+        "tariff_code": (a.get("tariff") or {}).get("tariffCode"),
+        "product_code": (a.get("tariff") or {}).get("productCode"),
       }, 
       meter_point["meterPoint"]["agreements"]
       if "meterPoint" in meter_point and "agreements" in meter_point["meterPoint"] and meter_point["meterPoint"]["agreements"] is not None
@@ -1092,8 +1094,8 @@ class OctopusEnergyApiClient:
       "agreements": list(map(lambda a: {
           "start": a["validFrom"],
           "end": a["validTo"],
-          "tariff_code": a["tariff"]["tariffCode"] if "tariff" in a and "tariffCode" in a["tariff"] else None,
-          "product_code": a["tariff"]["productCode"] if "tariff" in a and "productCode" in a["tariff"] else None,
+          "tariff_code": (a.get("tariff") or {}).get("tariffCode"),
+          "product_code": (a.get("tariff") or {}).get("productCode"),
         },
         meter_point["meterPoint"]["agreements"]
         if "meterPoint" in meter_point and "agreements" in meter_point["meterPoint"] and meter_point["meterPoint"]["agreements"] is not None
@@ -1102,13 +1104,20 @@ class OctopusEnergyApiClient:
     }
   
   def map_properties(self, properties):
+    current = now()
     property_ids = []
-    for property in properties:
-      if ("occupancyPeriods" in property and property["occupancyPeriods"] is not None):
-        for period in property["occupancyPeriods"]:
-          if "effectiveTo" in period and (period["effectiveTo"] is None or parse_datetime(period["effectiveTo"]) < now()):
-            property_ids.append(property["id"])
-    return property_ids
+    for property in properties or []:
+      if not property:
+        continue
+      for period in property.get("occupancyPeriods") or []:
+        if not period:
+          continue
+        start = period.get("effectiveFrom")
+        end = period.get("effectiveTo")
+        if (start is None or parse_datetime(start) <= current) and (end is None or current < parse_datetime(end)):
+          property_ids.append(property["id"])
+          break
+    return list(dict.fromkeys(property_ids))
 
   async def async_check_headers(self):
     """Checks the headers are set correctly"""
@@ -1151,35 +1160,16 @@ class OctopusEnergyApiClient:
       payload = { "query": account_query.format(account_id=account_id) }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
       async with self.__async_request("post", url, json=payload, headers=headers) as account_response:
-        account_response_body = await self.__async_read_response__(account_response, url)
-        _LOGGER.debug(f'account: {account_response_body}')
-
-        if (account_response_body is not None and 
-            "data" in account_response_body and 
-            "account" in account_response_body["data"] and 
-            account_response_body["data"]["account"] is not None):
+        body = await self.__async_read_response__(account_response, url)
+        data = (body or {}).get("data") or {}
+        account = data.get("account")
+        if account is not None:
           return {
             "id": account_id,
-            "octoplus_enrolled": account_response_body["data"]["octoplusAccountInfo"]["enrollmentStatus"] == "ENROLLED" 
-            if "octoplusAccountInfo" in account_response_body["data"] and "enrollmentStatus" in account_response_body["data"]["octoplusAccountInfo"]
-            else False,
-            "property_ids": list(
-              self.map_properties(
-                account_response_body["data"]["properties"]
-                if "data" in account_response_body and "properties" in account_response_body["data"]
-                else []
-              )
-            ),
-            "electricity_meter_points": list(map(self.map_electricity_meters, 
-              account_response_body["data"]["account"]["electricityAgreements"]
-              if "electricityAgreements" in account_response_body["data"]["account"] and account_response_body["data"]["account"]["electricityAgreements"] is not None
-              else []
-            )),
-            "gas_meter_points": list(map(self.map_gas_meters,
-              account_response_body["data"]["account"]["gasAgreements"] 
-              if "gasAgreements" in account_response_body["data"]["account"] and account_response_body["data"]["account"]["gasAgreements"] is not None
-              else []
-            )),
+            "octoplus_enrolled": (data.get("octoplusAccountInfo") or {}).get("enrollmentStatus") == "ENROLLED",
+            "property_ids": self.map_properties(data.get("properties")),
+            "electricity_meter_points": [self.map_electricity_meters(point) for point in account.get("electricityAgreements") or [] if point],
+            "gas_meter_points": [self.map_gas_meters(point) for point in account.get("gasAgreements") or [] if point],
           }
         else:
           _LOGGER.error("Failed to retrieve account")
@@ -1614,10 +1604,18 @@ class OctopusEnergyApiClient:
     headers = {"Authorization": self._graphql_token, integration_context_header: request_context}
 
     try:
-      await self.__async_post_graphql(self._backend_base_url, payload, headers)
+      body = await self.__async_post_graphql(self._backend_base_url, payload, headers)
     except RequestException as error:
       return JoinSavingSessionResponse(False, error.errors or [str(error)])
-    return JoinSavingSessionResponse(True, [])
+
+    data = (body or {}).get("data") or {}
+    if request_context == "redeem-weekend-happy-hour":
+      booking = data.get("bookSavingSessionsWeekendHappyHourEvent") or {}
+      confirmed = bool((booking.get("bookedEvent") or {}).get("eventId"))
+    else:
+      registration = data.get("joinSavingSessionsEvent") or {}
+      confirmed = event_code in (registration.get("joinedEventCodes") or [])
+    return JoinSavingSessionResponse(confirmed, [] if confirmed else ["Octopus did not confirm the event registration"])
     
   async def async_redeem_octoplus_points_into_account_credit(self, account_id: str, points_to_redeem: int) -> RedeemOctoplusPointsResponse:
     """Redeem octoplus points"""
@@ -1630,8 +1628,13 @@ class OctopusEnergyApiClient:
       headers = { "Authorization": f"JWT {self._graphql_token}", integration_context_header: request_context }
       async with self.__async_request("post", url, json=payload, headers=headers) as redemption_response:
         try:
-          await self.__async_read_response__(redemption_response, url)
-          return RedeemOctoplusPointsResponse(True, [])
+          body = await self.__async_read_response__(redemption_response, url)
+          data = (body or {}).get("data") or {}
+          redemption = data.get("redeemLoyaltyPointsForAccountCredit") or {}
+          points_redeemed = redemption.get("pointsRedeemed")
+          if type(points_redeemed) is int and points_redeemed > 0:
+            return RedeemOctoplusPointsResponse(True, [])
+          return RedeemOctoplusPointsResponse(False, ["Octopus did not confirm any points were redeemed"])
         except RequestException as e:
           return RedeemOctoplusPointsResponse(False, e.errors)
     
@@ -1747,6 +1750,14 @@ class OctopusEnergyApiClient:
       results = []
 
       for rate_link in rate_links:
+        try:
+          rate_url = URL(rate_link)
+          trusted = (rate_url.scheme == "https" and rate_url.origin() == URL(self._base_url).origin()
+                     and rate_url.user is None and rate_url.password is None)
+        except (TypeError, ValueError):
+          trusted = False
+        if not trusted:
+          raise RequestException("Octopus returned an invalid electricity rate URL", [])
 
         try:
           request_context = "electricity-rates"
@@ -1754,9 +1765,13 @@ class OctopusEnergyApiClient:
           page = 1
           has_more_rates = True
           while has_more_rates:
-            url = f'{rate_link}?period_from={period_from.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&period_to={period_to.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}&page={page}'
+            url = str(rate_url.update_query(
+              period_from=period_from.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              period_to=period_to.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              page=page,
+            ))
             headers = { integration_context_header: request_context }
-            async with self.__async_request("get", url, auth=auth, headers=headers) as response:
+            async with self.__async_request("get", url, auth=auth, headers=headers, allow_redirects=False) as response:
               data = await self.__async_read_response__(response, url)
               if data is None:
                 return None
@@ -1764,9 +1779,9 @@ class OctopusEnergyApiClient:
                 thirty_minute_rates = rates_to_thirty_minute_increments(data, period_from, period_to, tariff_code, self._electricity_price_cap, self._favour_direct_debit_rates)
                 for rate in thirty_minute_rates:
                   is_night_rate = self.__is_night_rate(rate, is_smart_meter, product_code)
-                  if (("day-unit-rates" not in rate_link and "night-unit-rates" not in rate_link) or 
-                      (is_night_rate == True and "night-unit-rates" in rate_link) or
-                      (is_night_rate == False and "day-unit-rates" in rate_link)):
+                  if (("day-unit-rates" not in rate_url.path and "night-unit-rates" not in rate_url.path) or
+                      (is_night_rate == True and "night-unit-rates" in rate_url.path) or
+                      (is_night_rate == False and "day-unit-rates" in rate_url.path)):
                     results.append(rate)
                 has_more_rates = "next" in data and data["next"] is not None
                 if has_more_rates:

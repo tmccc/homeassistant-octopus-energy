@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import re
 import voluptuous as vol
 
@@ -9,7 +9,7 @@ from homeassistant.const import (
   UnitOfVolume
 )
 
-from homeassistant.util.dt import (now, parse_datetime)
+from homeassistant.util.dt import now
 
 from ..api_client import OctopusEnergyApiClient
 from ..const import DATA_ACCOUNT, DOMAIN, REGEX_DATE
@@ -18,6 +18,19 @@ from .cost import async_import_external_statistics_from_cost, get_electricity_co
 from ..electricity import calculate_electricity_consumption_and_cost
 from ..gas import calculate_gas_consumption_and_cost
 from ..coordinators import get_electricity_meter_tariff, get_gas_meter_tariff
+from ..utils.datetime import OCTOPUS_TIMEZONE
+
+
+def _parse_uk_start_date(start_date: str) -> datetime:
+  # Inputs from automations can include quotes.
+  trimmed_date = start_date.strip('"')
+  if re.fullmatch(REGEX_DATE, trimmed_date):
+    try:
+      return datetime.fromisoformat(trimmed_date).replace(tzinfo=OCTOPUS_TIMEZONE)
+    except ValueError as error:
+      raise vol.Invalid(f"Date '{trimmed_date}' must be a valid calendar date.") from error
+  raise vol.Invalid(f"Date '{trimmed_date}' must match format of YYYY-MM-DD.")
+
 
 async def async_refresh_previous_electricity_consumption_data(
   hass: HomeAssistant,
@@ -29,12 +42,8 @@ async def async_refresh_previous_electricity_consumption_data(
   is_smart_meter: bool,
   is_export: bool
 ):
-  # Inputs from automations can include quotes, so remove these
-  trimmed_date = start_date.strip('\"')
-  matches = re.search(REGEX_DATE, trimmed_date)
-  if matches is None:
-    raise vol.Invalid(f"Date '{trimmed_date}' must match format of YYYY-MM-DD.")
-  
+  local_start = _parse_uk_start_date(start_date)
+
   account_result = hass.data[DOMAIN][account_id][DATA_ACCOUNT] if DATA_ACCOUNT in hass.data[DOMAIN][account_id] else None
   account_info = account_result.account if account_result is not None else None
   if account_info is None:
@@ -46,12 +55,12 @@ async def async_refresh_previous_electricity_consumption_data(
     message=f"Consumption data from {start_date} for electricity meter {serial_number}/{mpan} has started"
   )
 
-  period_from = parse_datetime(f'{trimmed_date}T00:00:00Z')
-
   previous_consumption_result = None
-  previous_cost_result= None
-  while period_from < now():
-    period_to = period_from + timedelta(days=1)
+  previous_cost_result = None
+  while local_start < now():
+    next_local_start = local_start + timedelta(days=1)
+    period_from = local_start.astimezone(timezone.utc)
+    period_to = next_local_start.astimezone(timezone.utc)
 
     tariff = get_electricity_meter_tariff(period_from, account_info, mpan, serial_number)
     if tariff is None:
@@ -97,7 +106,7 @@ async def async_refresh_previous_electricity_consumption_data(
         initial_statistics=previous_cost_result
       )
 
-    period_from = period_to
+    local_start = next_local_start
 
   persistent_notification.async_create(
     hass,
@@ -115,12 +124,8 @@ async def async_refresh_previous_gas_consumption_data(
   consumption_units: str,
   calorific_value: float
 ):
-  # Inputs from automations can include quotes, so remove these
-  trimmed_date = start_date.strip('\"')
-  matches = re.search(REGEX_DATE, trimmed_date)
-  if matches is None:
-    raise vol.Invalid(f"Date '{trimmed_date}' must match format of YYYY-MM-DD.")
-  
+  local_start = _parse_uk_start_date(start_date)
+
   account_result = hass.data[DOMAIN][account_id][DATA_ACCOUNT] if DATA_ACCOUNT in hass.data[DOMAIN][account_id] else None
   account_info = account_result.account if account_result is not None else None
   if account_info is None:
@@ -132,12 +137,13 @@ async def async_refresh_previous_gas_consumption_data(
     message=f"Consumption data from {start_date} for gas meter {serial_number}/{mprn} has started"
   )
   
-  period_from = parse_datetime(f'{trimmed_date}T00:00:00Z')
   previous_m3_consumption_result = None
   previous_kwh_consumption_result = None
   previous_cost_result = None
-  while period_from < now():
-    period_to = period_from + timedelta(days=1)
+  while local_start < now():
+    next_local_start = local_start + timedelta(days=1)
+    period_from = local_start.astimezone(timezone.utc)
+    period_to = next_local_start.astimezone(timezone.utc)
 
     tariff = get_gas_meter_tariff(period_from, account_info, mprn, serial_number)
     if tariff is None:
@@ -197,7 +203,7 @@ async def async_refresh_previous_gas_consumption_data(
         previous_cost_result
       )
 
-    period_from = period_to
+    local_start = next_local_start
 
   persistent_notification.async_create(
     hass,

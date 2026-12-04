@@ -11,6 +11,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady,
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device import async_entity_id_to_device
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.components.recorder import get_instance
 from homeassistant.util.dt import (utcnow, as_local)
@@ -82,10 +83,12 @@ from .const import (
   CONFIG_MAIN_OLD_API_KEY,
   CONFIG_MAIN_PRICE_CAP_SETTINGS,
   CONFIG_VERSION,
+  DATA_ACCOUNT_COORDINATOR,
   DATA_DISCOVERY_MANAGER,
   DATA_HEAT_PUMP_CONFIGURATION_AND_STATUS_KEY,
   DATA_HEAT_PUMP_IDS,
   DATA_HOME_PRO_CLIENT,
+  DATA_INTELLIGENT_DEVICE_COORDINATOR,
   DATA_INTELLIGENT_DEVICES,
   DATA_INTELLIGENT_DISPATCHES,
   DATA_PREVIOUS_CONSUMPTION_COORDINATOR_KEY,
@@ -216,7 +219,7 @@ async def async_setup_entry(hass, entry):
   if config[CONFIG_KIND] == CONFIG_KIND_ACCOUNT:
     hass.data[DOMAIN].setdefault(account_id, {})
     try:
-      await async_setup_dependencies(hass, config, entry.entry_id)
+      retry_heat_pump_ids, missing_heat_pumps = await async_setup_dependencies(hass, config, entry.entry_id)
       await hass.config_entries.async_forward_entry_setups(entry, ACCOUNT_PLATFORMS)
     except (Exception, asyncio.CancelledError):
       await _async_release_account(hass, account_id)
@@ -229,6 +232,30 @@ async def async_setup_entry(hass, entry):
     entry.async_on_unload(
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, async_close_connection)
     )
+
+    account_data = hass.data[DOMAIN][account_id]
+    if retry_heat_pump_ids or missing_heat_pumps:
+      _track_heat_pump_startup_recovery(hass, entry, account_data, retry_heat_pump_ids, missing_heat_pumps)
+
+    account_coordinator = account_data.get(DATA_ACCOUNT_COORDINATOR)
+    if account_coordinator is not None:
+      # Account refreshes must also run when no meter entities are available.
+      entry.async_on_unload(account_coordinator.async_add_listener(lambda: None))
+
+    device_coordinator = account_data.get(DATA_INTELLIGENT_DEVICE_COORDINATOR)
+    if device_coordinator is not None:
+      reload_pending = bool(account_data[DATA_INTELLIGENT_DEVICES].devices)
+
+      def async_discover_first_intelligent_device():
+        nonlocal reload_pending
+        result = device_coordinator.data
+        if (not reload_pending and entry.state is ConfigEntryState.LOADED and
+            result is not None and result.last_error is None and result.devices):
+          # Platforms create Intelligent entities during entry setup.
+          reload_pending = True
+          hass.config_entries.async_schedule_reload(entry.entry_id)
+
+      entry.async_on_unload(device_coordinator.async_add_listener(async_discover_first_intelligent_device))
 
     # If the main account has been reloaded, then reload all other entries to make sure they're referencing
     # the correct references (e.g. rate coordinators)
@@ -390,6 +417,7 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
   ir.async_delete_issue(hass, DOMAIN, safe_repair_key(REPAIR_UNIQUE_RATES_CHANGED_KEY, account_id))
   ir.async_delete_issue(hass, DOMAIN, safe_repair_key(REPAIR_ACCOUNT_NOT_FOUND, account_id))
 
+  account_error = None
   try:
     ir.async_delete_issue(hass, DOMAIN, safe_repair_key(REPAIR_INVALID_API_KEY, account_id))
     account_info = await client.async_get_account(config[CONFIG_ACCOUNT_ID])
@@ -417,8 +445,12 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
         raise ConfigEntryNotReady(f"Failed to retrieve account information: {api_exception_to_string(e)}")
       else:
         _LOGGER.warning(f"Using cached account information for {account_id} during startup. This data will be updated automatically when available.")
+        account_error = e
 
-  hass.data[DOMAIN][account_id][DATA_ACCOUNT] = AccountCoordinatorResult(utcnow(), 1, account_info)
+  hass.data[DOMAIN][account_id][DATA_ACCOUNT] = AccountCoordinatorResult(
+    utcnow(), 2 if account_error is not None else 1, account_info, account_error,
+    startup_cache=account_error is not None,
+  )
 
   device_registry = dr.async_get(hass)
   now = utcnow()
@@ -500,6 +532,8 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
                                                         minimum_dispatch_duration_in_minutes,
                                                         enforce_intelligent_cap)
 
+  retry_heat_pump_ids = False
+  missing_heat_pumps = set()
   mock_heat_pump = account_debug_override.mock_heat_pump if account_debug_override is not None else False
   if mock_heat_pump:
     _LOGGER.info("Mocking heat pump configuration and status")
@@ -510,7 +544,7 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
     try:
       hass.data[DOMAIN][account_id][key] = HeatPumpCoordinatorResult(now, 1, heat_pump_id, mock_heat_pump_status_and_configuration())
       await async_save_cached_heat_pump(hass, account_id, heat_pump_id, hass.data[DOMAIN][account_id][key].data)
-    except:
+    except Exception:
       _LOGGER.warning(f"Failed to retrieve mocked heat pump information for {account_id} during startup. Loading from cache.")
       hass.data[DOMAIN][account_id][key] = HeatPumpCoordinatorResult(now, 1, heat_pump_id, await async_load_cached_heat_pump(hass, account_id, heat_pump_id))
   elif "property_ids" in account_info:
@@ -518,9 +552,10 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
     try:
       heat_pump_ids = await client.async_get_heat_pump_ids(account_id, account_info["property_ids"])
       await async_save_cached_heat_pump_ids(hass, account_id, heat_pump_ids)
-    except:
+    except Exception:
       _LOGGER.warning(f"Failed to retrieve heat pump information for {account_id} during startup. Loading from cache.")
       heat_pump_ids = await async_load_cached_heat_pump_ids(hass, account_id)
+      retry_heat_pump_ids = True
 
     if heat_pump_ids is None:
       heat_pump_ids = []
@@ -531,14 +566,68 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
 
       key = DATA_HEAT_PUMP_CONFIGURATION_AND_STATUS_KEY.format(heat_pump_id)
       try:
-        hass.data[DOMAIN][account_id][key] = HeatPumpCoordinatorResult(now, 1, heat_pump_id, await client.async_get_heat_pump_configuration_and_status(account_id, heat_pump_id))
-        await async_save_cached_heat_pump(hass, account_id, heat_pump_id, hass.data[DOMAIN][account_id][key].data)
-      except:
-        hass.data[DOMAIN][account_id][key] = HeatPumpCoordinatorResult(now, 1, heat_pump_id, await async_load_cached_heat_pump(hass, account_id, heat_pump_id))
+        heat_pump = await client.async_get_heat_pump_configuration_and_status(account_id, heat_pump_id)
+      except Exception:
+        heat_pump = None
+
+      if heat_pump is None:
+        heat_pump = await async_load_cached_heat_pump(hass, account_id, heat_pump_id)
+      else:
+        await async_save_cached_heat_pump(hass, account_id, heat_pump_id, heat_pump)
+      if heat_pump is None:
+        missing_heat_pumps.add(heat_pump_id)
+      hass.data[DOMAIN][account_id][key] = HeatPumpCoordinatorResult(now, 1, heat_pump_id, heat_pump)
 
   await async_setup_account_info_coordinator(hass, account_id, entry_id)
 
   await async_setup_power_up_down_coordinators(hass, account_id)
+  return retry_heat_pump_ids, missing_heat_pumps
+
+def _track_heat_pump_startup_recovery(hass, entry, account_data, retry_ids, missing_ids):
+  account_id = entry.data[CONFIG_ACCOUNT_ID]
+  retry_lock = asyncio.Lock()
+
+  def entry_is_current():
+    return entry.state is ConfigEntryState.LOADED and hass.data[DOMAIN].get(account_id) is account_data
+
+  async def async_retry_heat_pump_startup(_):
+    nonlocal retry_ids
+    if not entry_is_current() or retry_lock.locked():
+      return
+
+    async with retry_lock:
+      client = account_data[DATA_CLIENT]
+      if retry_ids:
+        try:
+          ids = await client.async_get_heat_pump_ids(account_id, account_data[DATA_ACCOUNT].account.get("property_ids", []))
+        except ApiException:
+          return
+
+        await async_save_cached_heat_pump_ids(hass, account_id, ids)
+        existing_ids = set(account_data.get(DATA_HEAT_PUMP_IDS, []))
+        missing_ids.intersection_update(ids)
+        missing_ids.update(set(ids) - existing_ids)
+        retry_ids = False
+
+      recovered = False
+      for euid in tuple(missing_ids):
+        try:
+          heat_pump = await client.async_get_heat_pump_configuration_and_status(account_id, euid)
+        except ApiException:
+          continue
+
+        if heat_pump is not None:
+          await async_save_cached_heat_pump(hass, account_id, euid, heat_pump)
+          missing_ids.remove(euid)
+          recovered = True
+
+      if recovered or not missing_ids:
+        cancel_retry()
+      if recovered and entry_is_current():
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+
+  cancel_retry = async_track_time_interval(hass, async_retry_heat_pump_startup, timedelta(minutes=5))
+  entry.async_on_unload(cancel_retry)
 
 async def options_update_listener(hass, entry):
   """Handle options update."""
@@ -546,9 +635,16 @@ async def options_update_listener(hass, entry):
 
 async def async_remove_entry(hass, entry):
   _missing_account_issue(hass, entry, missing=False)
-  if entry.data.get(CONFIG_KIND) == CONFIG_KIND_ACCOUNT:
+  kind = entry.data.get(CONFIG_KIND)
+  if kind == CONFIG_KIND_ACCOUNT:
     for child in _account_children(hass, entry.data[CONFIG_ACCOUNT_ID]):
       _missing_account_issue(hass, child, missing=True)
+  elif kind in (CONFIG_KIND_TARGET_RATE, CONFIG_KIND_ROLLING_TARGET_RATE):
+    if not any(other.entry_id != entry.entry_id and
+               other.data.get(CONFIG_KIND) in (CONFIG_KIND_TARGET_RATE, CONFIG_KIND_ROLLING_TARGET_RATE)
+               and other.disabled_by is None
+               for other in hass.config_entries.async_entries(DOMAIN, include_ignore=False)):
+      ir.async_delete_issue(hass, DOMAIN, REPAIR_TARGET_RATE_NOT_SUPPORTED)
 
 async def async_unload_entry(hass, entry):
     """Unload a config entry."""
@@ -653,7 +749,7 @@ async def async_setup(hass, config):
 
 async def async_register_intelligent_devices(hass, config: dict, now: datetime, account_id: str, should_mock_intelligent_data: bool):
   intelligent_manual_service_enabled = True
-  intelligent_devices = []
+  device_error = None
   client: OctopusEnergyApiClient = hass.data[DOMAIN][account_id][DATA_CLIENT]
 
   if should_mock_intelligent_data:
@@ -672,8 +768,12 @@ async def async_register_intelligent_devices(hass, config: dict, now: datetime, 
       if cached_devices is not None:
         _LOGGER.warning(f"Using cached intelligent device information for {account_id} during startup. This data will be updated automatically when available.")
       intelligent_devices = cached_devices or []
+      device_error = e
 
-  hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DEVICES] = IntelligentDeviceCoordinatorResult(now, 1, intelligent_devices)
+  hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DEVICES] = IntelligentDeviceCoordinatorResult(
+    now, 2 if device_error is not None else 1, intelligent_devices, device_error,
+    startup_cache=device_error is not None,
+  )
   hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DISPATCHES] = dict()
 
   if (CONFIG_MAIN_INTELLIGENT_SETTINGS not in config or
@@ -681,10 +781,16 @@ async def async_register_intelligent_devices(hass, config: dict, now: datetime, 
       config[CONFIG_MAIN_INTELLIGENT_SETTINGS][CONFIG_MAIN_INTELLIGENT_MANUAL_DISPATCHES] == False):
     intelligent_manual_service_enabled = False
 
-  await async_save_cached_intelligent_devices(hass, account_id, intelligent_devices)
+  if device_error is None and not should_mock_intelligent_data:
+    await async_save_cached_intelligent_devices(hass, account_id, intelligent_devices)
+
+  await async_setup_intelligent_devices_coordinator(hass, account_id, intelligent_devices, should_mock_intelligent_data)
 
   for intelligent_device in intelligent_devices:
-    cached_dispatches = await async_load_cached_intelligent_dispatches(hass, account_id, intelligent_device.id)
+    # An older account-wide cache does not identify the device it belongs to.
+    cached_dispatches = await async_load_cached_intelligent_dispatches(
+      hass, account_id, intelligent_device.id, allow_account_cache=len(intelligent_devices) == 1,
+    )
     intelligent_dispatches_history = await async_load_cached_intelligent_dispatches_history(hass, intelligent_device.id)
     
     if cached_dispatches is not None:
@@ -751,5 +857,3 @@ async def async_register_intelligent_devices(hass, config: dict, now: datetime, 
     )
 
     await async_setup_intelligent_settings_coordinator(hass, account_id, intelligent_device.id, should_mock_intelligent_data)
-    
-    await async_setup_intelligent_devices_coordinator(hass, account_id, intelligent_devices, should_mock_intelligent_data)

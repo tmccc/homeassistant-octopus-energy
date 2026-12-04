@@ -21,10 +21,10 @@ class CostTrackerResult:
 
 def __add_consumption(consumption_data: list, target_start: datetime, target_end: datetime, value: float):
   consumption_added = False
-  for consumption in consumption_data:
+  for index, consumption in enumerate(consumption_data):
     if as_utc(consumption["start"]) == target_start and as_utc(consumption["end"]) == target_end:
       consumption_added = True
-      consumption["consumption"] += value
+      consumption_data[index] = {**consumption, "consumption": consumption["consumption"] + value}
       break
 
   if consumption_added == False:
@@ -156,7 +156,9 @@ def calculate_consumption_and_cost(
     standing_charge,
     last_reset,
     minimum_consumption_records = 0,
-    target_rate = None
+    target_rate = None,
+    *,
+    preserve_prices_before: datetime | None = None,
   ):
   if (consumption_data is not None and len(consumption_data) >= minimum_consumption_records and rate_data is not None and len(rate_data) > 0 and standing_charge is not None):
 
@@ -170,21 +172,27 @@ def calculate_consumption_and_cost(
       charges = []
       total_cost = 0
       total_consumption = 0
+      rates_by_interval = {}
+      for rate in rate_data:
+        rates_by_interval.setdefault((as_utc(rate["start"]), as_utc(rate["end"])), rate)
 
       for consumption in sorted_consumption_data:
         consumption_value = consumption["consumption"]
         consumption_from = as_utc(consumption["start"])
         consumption_to = as_utc(consumption["end"])
 
-        try:
-          rate = next(r for r in rate_data if as_utc(r["start"]) == consumption_from and as_utc(r["end"]) == consumption_to)
-        except StopIteration:
-          raise Exception(f"Failed to find rate for consumption between {consumption_from} and {consumption_to}")
-
-        value = rate["value_inc_vat"]
-
-        if target_rate is not None and value != target_rate:
-          continue
+        stored_rate = consumption.get("rate")
+        if preserve_prices_before is not None and consumption_from < preserve_prices_before and stored_rate is not None:
+          # Historical charges already use the rate and peak group of their own day.
+          rate = consumption
+          value = stored_rate * 100
+        else:
+          rate = rates_by_interval.get((consumption_from, consumption_to))
+          if rate is None:
+            raise Exception(f"Failed to find rate for consumption between {consumption_from} and {consumption_to}")
+          value = rate["value_inc_vat"]
+          if target_rate is not None and value != target_rate:
+            continue
 
         total_consumption = total_consumption + consumption_value
         cost = pence_to_pounds_pence(consumption_cost_in_pence(consumption_value, value))

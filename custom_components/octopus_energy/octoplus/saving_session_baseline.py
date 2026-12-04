@@ -19,10 +19,10 @@ from homeassistant.const import (
 
 from . import (
   current_octoplus_sessions_event,
-  get_filtered_consumptions,
   get_next_octoplus_sessions_event,
   get_octoplus_session_consumption_dates,
-  get_octoplus_session_target
+  get_octoplus_session_target,
+  is_octoplus_weekend,
 )
 
 from ..coordinators.power_up_down_sessions import PowerUpDownSessionsCoordinatorResult
@@ -66,7 +66,6 @@ class OctopusEnergySavingSessionBaseline(MultiCoordinatorEntity, OctopusEnergyEl
       "total_baseline": None,
       "baselines": None,
     }
-    self._consumption_data = None
     self._mock_baseline = mock_baseline
 
   @property
@@ -129,6 +128,7 @@ class OctopusEnergySavingSessionBaseline(MultiCoordinatorEntity, OctopusEnergyEl
     current: datetime = utcnow()
     saving_session: PowerUpDownSessionsCoordinatorResult = self.coordinator.data if self.coordinator is not None else None
     previous_consumption: PreviousConsumptionCoordinatorResult = self._previous_rates_and_consumption_coordinator.data if self._previous_rates_and_consumption_coordinator is not None else None
+    target = None
     if saving_session is not None and previous_consumption is not None:
 
       all_saving_sessions = saving_session.available_power_down_events + saving_session.joined_power_down_events
@@ -140,31 +140,32 @@ class OctopusEnergySavingSessionBaseline(MultiCoordinatorEntity, OctopusEnergyEl
         mock_saving_session_start = current.replace(minute=0, second=0, microsecond=0)
         target_saving_session = SavingSession('1', '2', mock_saving_session_start, mock_saving_session_start + timedelta(hours=1), 0)
 
-      if (target_saving_session is not None):
+      if target_saving_session is not None:
         consumption_dates = get_octoplus_session_consumption_dates(target_saving_session, all_saving_sessions)
-        self._consumption_data = get_filtered_consumptions(previous_consumption.historic_weekday_consumption if target_saving_session.start.weekday() < 5 else previous_consumption.historic_weekend_consumption, consumption_dates)
+        history = previous_consumption.historic_weekend_consumption if is_octoplus_weekend(target_saving_session.start) else previous_consumption.historic_weekday_consumption
+        target = get_octoplus_session_target(current, target_saving_session, history, consumption_dates)
 
-      target = get_octoplus_session_target(current, target_saving_session, self._consumption_data if self._consumption_data is not None else [])
-      if (target is not None and target.current_target is not None):
-        self._state = target.current_target.baseline
-        self._attributes["start"] = target.current_target.start
-        self._attributes["end"] = target.current_target.end
-        self._attributes["is_incomplete_calculation"] = target.current_target.is_incomplete_calculation
-        self._attributes["consumption_items"] = target.current_target.consumption_items
-        self._attributes["total_baseline"] = target.total_baseline
-        self._attributes["baselines"] = list(map(lambda target: {
-          "start": target.start,
-          "end": target.end,
-          "baseline": target.baseline,
-          "is_incomplete_calculation": target.is_incomplete_calculation
-        }, target.baselines))
-      else:
-        self._attributes["start"] = None
-        self._attributes["end"] = None
-        self._attributes["is_incomplete_calculation"] = None
-        self._attributes["consumption_items"] = None
-        self._attributes["total_baseline"] = None
-        self._attributes["baselines"] = None
+    if (target is not None and target.current_target is not None):
+      self._state = target.current_target.baseline
+      self._attributes["start"] = target.current_target.start
+      self._attributes["end"] = target.current_target.end
+      self._attributes["is_incomplete_calculation"] = target.current_target.is_incomplete_calculation
+      self._attributes["consumption_items"] = target.current_target.consumption_items
+      self._attributes["total_baseline"] = target.total_baseline
+      self._attributes["baselines"] = list(map(lambda target: {
+        "start": target.start,
+        "end": target.end,
+        "baseline": target.baseline,
+        "is_incomplete_calculation": target.is_incomplete_calculation
+      }, target.baselines))
+    else:
+      self._state = None
+      self._attributes["start"] = None
+      self._attributes["end"] = None
+      self._attributes["is_incomplete_calculation"] = None
+      self._attributes["consumption_items"] = None
+      self._attributes["total_baseline"] = None
+      self._attributes["baselines"] = None
 
   async def async_added_to_hass(self):
     """Call when entity about to be added to hass."""
