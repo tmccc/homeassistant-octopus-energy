@@ -1,11 +1,17 @@
-from ..api_client import ApiException, RequestException, ServerException, TimeoutException
+from ..api_client import ApiException, AuthenticationException, ConnectionException, RequestException, ServerException, TimeoutException
 
 def api_exception_to_string(e: ApiException):
+  if isinstance(e, ConnectionException):
+    return "Could not reach the Octopus Energy API"
   if isinstance(e, ServerException):
     return "Error on Octopus Energy servers. Please try again later."
   if isinstance(e, TimeoutException):
     return "Octopus Energy servers did not respond in a timely manner"
+  if isinstance(e, AuthenticationException):
+    return "Octopus Energy authentication failed"
   if isinstance(e, RequestException):
+    if not e.errors:
+      return "Octopus Energy rejected the request or returned an unexpected response"
     return f"Octopus Energy server returned one or more errors - {', '.join(e.errors)}"
 
   return "Error on Octopus Energy servers. Please try again later."

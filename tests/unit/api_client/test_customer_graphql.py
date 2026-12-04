@@ -49,6 +49,31 @@ def test_account_and_nested_selection_variables():
   assert account.selection_set.selections[0].alias.value == "firstBills"
 
 
+@pytest.mark.parametrize(("kind", "name"), [("query", "octoplusRewards"), ("mutation", "joinOctoplusCampaign")])
+@pytest.mark.parametrize("arguments", [{}, {"accountNumber": None}, {"accountNumber": "A-EXPLICIT"}])
+def test_catalog_operations_leave_optional_account_number_in_the_callers_control(kind, name, arguments):
+  catalog = load_customer_graphql_catalog()
+  argument_schema = catalog["operations"][kind][name]["arguments"]
+  assert argument_schema["accountNumber"] == {"type": "String", "required": False}
+  arguments = {**{key: "fixture" for key, detail in argument_schema.items() if detail["required"]}, **arguments}
+  query, variables = build_customer_graphql_request(catalog, "A-SELECTED", kind, name, arguments, "{ __typename }")
+  operation, = parse(query).definitions
+  field, = operation.selection_set.selections
+
+  assert variables == arguments
+  assert [definition.variable.name.value for definition in operation.variable_definitions] == list(arguments)
+  assert [argument.name.value for argument in field.arguments] == list(arguments)
+
+
+def test_required_account_number_uses_explicit_value_and_rejects_explicit_null():
+  _, variables = build_customer_graphql_request(
+    CATALOG, "A-SELECTED", "query", "account", {"accountNumber": "A-EXPLICIT"}, "{ number }",
+  )
+  assert variables == {"accountNumber": "A-EXPLICIT"}
+  with pytest.raises(ValueError, match="Required GraphQL arguments.*accountNumber"):
+    build_customer_graphql_request(CATALOG, "A-SELECTED", "query", "account", {"accountNumber": None}, "{ number }")
+
+
 def test_mutation_uses_structured_inputs_and_omits_unsupplied_arguments():
   inputs = {"secret": "fixture string containing } mutation {"}
   query, variables = build_customer_graphql_request(

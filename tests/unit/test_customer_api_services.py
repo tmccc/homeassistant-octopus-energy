@@ -4,11 +4,12 @@ from graphql import OperationType, parse
 from homeassistant.auth import auth_manager_from_config
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import ServiceValidationError, Unauthorized
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 import pytest
 import pytest_asyncio
 
 from custom_components.octopus_energy import async_setup, customer_api_services
+from custom_components.octopus_energy.api_client import ConnectionException, RequestException
 from custom_components.octopus_energy.api_client.customer_account import (
   CUSTOMER_BILLING_QUERY,
   ELECTRICITY_METER_STATUS_QUERY,
@@ -209,3 +210,26 @@ async def test_customer_read_only_actions_dispatch_the_fixed_queries(hass, clien
     (SMART_METER_DATA_PREFERENCES_QUERY, {"accountNumber": "A-TEST"}),
   ]
   assert all(sent.kwargs == {"target": "kraken"} for sent in client.async_run_graphql_query.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action, data", [
+  ("get_customer_billing", {}),
+  ("get_electricity_meter_status", {}),
+  ("get_smart_meter_data_preferences", {}),
+  ("call_graphql_operation", {"operation": "account", "selection": "{ number }"}),
+  ("run_graphql_query", {"account_id": "A-TEST", "query": "{ __typename }"}),
+])
+async def test_graphql_actions_report_a_connection_failure(hass, client, catalog, action, data):
+  client.async_run_graphql_query.side_effect = ConnectionException("a private network error")
+
+  with pytest.raises(HomeAssistantError, match="^Could not reach the Octopus Energy API$"):
+    await call(hass, action, data)
+
+
+@pytest.mark.asyncio
+async def test_graphql_action_reports_an_unexpected_response_without_raw_details(hass, client, catalog):
+  client.async_run_graphql_query.side_effect = RequestException("a private response body", [])
+
+  with pytest.raises(HomeAssistantError, match="^Octopus Energy rejected the request or returned an unexpected response$"):
+    await call(hass, "call_graphql_operation", {"operation": "account", "selection": "{ number }"})

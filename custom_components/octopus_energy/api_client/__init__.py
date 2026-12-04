@@ -9,7 +9,7 @@ from datetime import (datetime, timedelta, time, timezone)
 
 from homeassistant.util.dt import (as_utc, now, as_local, parse_datetime, parse_date)
 
-from ..const import INTEGRATION_VERSION, INTELLIGENT_DEVICE_KIND_ELECTRIC_VEHICLE_CHARGERS
+from ..const import INTEGRATION_USER_AGENT, INTELLIGENT_DEVICE_KIND_ELECTRIC_VEHICLE_CHARGERS
 
 from ..utils import (
   is_day_night_tariff,
@@ -656,8 +656,6 @@ mutation {{
 power_down_event_types = ["TURN_DOWN"]
 power_up_event_types = ["TURN_UP", "WEEKEND_HAPPY_HOUR"]
 
-user_agent_value = "bottlecapdave-ha-octopus-energy"
-
 integration_context_header = "Ha-Integration-Context"
 
 # Not a fan of this, but no other way to identify this type of tariff. Hopefully OE don't change their tariff structure
@@ -756,6 +754,8 @@ class ApiException(Exception): ...
 
 class ServerException(ApiException): ...
 
+class ConnectionException(ServerException): ...
+
 class TimeoutException(ApiException): ...
 
 class RequestException(ApiException):
@@ -792,32 +792,54 @@ def process_boost_charge_refusal(reason: str):
   
   return None
 
-def process_graphql_response(data: Any, url: str, request_context: str, ignore_errors: bool, accepted_error_codes: list[str]):
-  if ("graphql" in url and "errors" in data and ignore_errors == False):
-    msg = f'Errors in request ({url}) ({request_context}): {data["errors"]}'
-    errors = list(map(lambda error: error["message"].strip(".,!"), data["errors"]))
-    errors_as_string = ', '.join(errors)
-    _LOGGER.warning(msg)
+def process_graphql_response(
+  data: Any, url: str, request_context: str, ignore_errors: bool,
+  accepted_error_codes: list[str], *, redact_errors: bool = False,
+):
+  if "graphql" not in url:
+    return data
+  if not isinstance(data, dict):
+    raise RequestException("Octopus Energy returned an invalid GraphQL response", [])
+  if ignore_errors and (
+    ("data" not in data and "errors" not in data)
+    or (data.get("data") is not None and not isinstance(data["data"], dict))
+  ):
+    raise RequestException("Octopus Energy returned an invalid GraphQL response", [])
+  if "errors" not in data:
+    return data
 
-    for error in data["errors"]:
-      if ("extensions" in error and
-          "errorCode" in error["extensions"] and
-          error["extensions"]["errorCode"] in ("KT-CT-1139", "KT-CT-1111", "KT-CT-1143", "KT-CT-1134", "KT-CT-1135", "OE-0103")):
-        raise AuthenticationException(f"Authentication failed - {errors_as_string}. See logs for more details.", errors)
+  graphql_errors = data["errors"]
+  if not isinstance(graphql_errors, list) or not graphql_errors or any(
+    not isinstance(error, dict)
+    or not isinstance(error.get("message"), str)
+    or (error.get("extensions") is not None and not isinstance(error["extensions"], dict))
+    for error in graphql_errors
+  ):
+    raise RequestException("Octopus Energy returned an invalid GraphQL error response", [])
+  if ignore_errors:
+    return data
 
-      if ("extensions" in error and
-          "errorCode" in error["extensions"] and
-          error["extensions"]["errorCode"] in accepted_error_codes):
-        return None
+  _LOGGER.warning("Octopus Energy returned GraphQL errors (%s)", request_context)
+  authentication_codes = ("KT-CT-1139", "KT-CT-1111", "KT-CT-1143", "KT-CT-1134", "KT-CT-1135", "OE-0103")
+  if redact_errors:
+    if any((error.get("extensions") or {}).get("errorCode") in authentication_codes for error in graphql_errors):
+      raise AuthenticationException("Octopus Energy authentication failed", [])
+    raise RequestException("Octopus Energy rejected the authentication request", [])
 
-      if ("extensions" in error and
-          "boostChargeRefusalReasons" in error["extensions"]):
-        refusal_reason = process_boost_charge_refusal(error["extensions"]["boostChargeRefusalReasons"])
-        raise IntelligentBoostChargeException(f"Boost failed - {refusal_reason} - {errors_as_string}. See logs for more details.", errors, refusal_reason)
+  errors = [error["message"].strip(".,!") for error in graphql_errors]
+  errors_as_string = ", ".join(errors)
+  for error in graphql_errors:
+    extensions = error.get("extensions") or {}
+    code = extensions.get("errorCode")
+    if code in authentication_codes:
+      raise AuthenticationException(f"Authentication failed - {errors_as_string}. See logs for more details.", errors)
+    if code in accepted_error_codes:
+      return None
+    if "boostChargeRefusalReasons" in extensions:
+      refusal_reason = process_boost_charge_refusal(extensions["boostChargeRefusalReasons"])
+      raise IntelligentBoostChargeException(f"Boost failed - {refusal_reason} - {errors_as_string}. See logs for more details.", errors, refusal_reason)
 
-    raise RequestException(f"Failed - {errors_as_string}. See logs for more details.", errors)
-  
-  return data
+  raise RequestException(f"Failed - {errors_as_string}. See logs for more details.", errors)
 
 def calculate_token_retrieval_cooldown(failure_count: int) -> timedelta:
   """Calculates how long to wait before attempting to retrieve a new token, based on
@@ -851,7 +873,7 @@ class OctopusEnergyApiClient:
     self._favour_direct_debit_rates = favour_direct_debit_rates
 
     self._timeout = aiohttp.ClientTimeout(total=None, sock_connect=timeout_in_seconds, sock_read=timeout_in_seconds)
-    self._default_headers = { "user-agent": f'{user_agent_value}/{INTEGRATION_VERSION}' }
+    self._default_headers = { "user-agent": INTEGRATION_USER_AGENT }
 
     self._session = None
     self._is_api_key_invalid = False
@@ -901,16 +923,17 @@ class OctopusEnergyApiClient:
       if (self._graphql_refresh_expiration is not None and self._graphql_refresh_expiration < now()):
         _LOGGER.debug("Refresh token expired - clearing")
         self._graphql_refresh_token = None
-        self._graphql_expiration = None
+        self._graphql_refresh_expiration = None
 
+      used_refresh_token = self._graphql_refresh_token is not None
       try:
         try:
           await self.__async_fetch_token()
         except AuthenticationException:
-          if (self._graphql_refresh_token is not None):
+          if used_refresh_token:
             _LOGGER.debug("Failed to refresh auth token using refresh token, attempting to use original API key")
             self._graphql_refresh_token = None
-            self._graphql_expiration = None
+            self._graphql_refresh_expiration = None
             
             try:
               await self.__async_fetch_token()
@@ -923,9 +946,6 @@ class OctopusEnergyApiClient:
             self._is_api_key_invalid = True
             raise
 
-      except TimeoutError:
-        _LOGGER.warning(f'Failed to connect. Timeout of {self._timeout} exceeded.')
-        raise TimeoutException()
       except ServerException:
         self._token_retrieval_failures += 1
         self._token_retrieval_cooldown_until = now() + calculate_token_retrieval_cooldown(self._token_retrieval_failures)
@@ -936,42 +956,34 @@ class OctopusEnergyApiClient:
       self._token_retrieval_cooldown_until = None
 
   async def __async_fetch_token(self):
-    client = await self._create_client_session()
-    url = f'{self._base_url}/v1/graphql/'
     payload = { "query": api_token_query.format(api_key=self._api_key) if self._graphql_refresh_token is None else api_token_refresh_query.format(refresh_token=self._graphql_refresh_token) }
     headers = { integration_context_header: "refresh-token" }
-    async with client.post(url, headers=headers, json=payload) as token_response:
-      token_response_body = await self.__async_read_response__(token_response, url)
-      if (token_response_body is not None and 
-          "data" in token_response_body and
-          "obtainKrakenToken" in token_response_body["data"] and 
-          token_response_body["data"]["obtainKrakenToken"] is not None and
-          "token" in token_response_body["data"]["obtainKrakenToken"] and
-          "refreshToken" in token_response_body["data"]["obtainKrakenToken"] and
-          "refreshExpiresIn" in token_response_body["data"]["obtainKrakenToken"]):
-        
-        self._graphql_token = token_response_body["data"]["obtainKrakenToken"]["token"]
-        self._graphql_refresh_token = token_response_body["data"]["obtainKrakenToken"]["refreshToken"]
-        self._graphql_refresh_expiration = datetime.fromtimestamp(token_response_body["data"]["obtainKrakenToken"]["refreshExpiresIn"], tz=timezone.utc)
-        self._graphql_expiration = self.__decode_jwt_expiry(self._graphql_token)
-      elif (self._graphql_expiration is None or self._graphql_expiration < now()):
-        raise AuthenticationException("Failed to retrieve auth token and current token is expired", [])
-      else:
-        _LOGGER.error("Failed to retrieve auth token")
+    body = await self.__async_post_graphql(self._base_url, payload, headers, redact_errors=True)
+    try:
+      token_data = body["data"]["obtainKrakenToken"]
+      token = token_data["token"]
+      refresh_token = token_data["refreshToken"]
+      if not isinstance(token, str) or not isinstance(refresh_token, str) or not refresh_token:
+        raise ValueError
+      expiration = self.__decode_jwt_expiry(token)
+      refresh_expiration = datetime.fromtimestamp(token_data["refreshExpiresIn"], tz=timezone.utc)
+    except (IndexError, KeyError, TypeError, ValueError, OverflowError, OSError):
+      message = "Octopus Energy returned an invalid authentication response"
+      if self._graphql_expiration is None or self._graphql_expiration < now():
+        raise ServerException(message) from None
+      _LOGGER.warning(message)
+      return
+
+    self._graphql_token = token
+    self._graphql_refresh_token = refresh_token
+    self._graphql_expiration = expiration
+    self._graphql_refresh_expiration = refresh_expiration
 
   def __decode_jwt_expiry(self, token: str):
-    try:
-      payload = token.split(".")[1]
-      payload += "=" * (-len(payload) % 4)
-      claims = json.loads(base64.urlsafe_b64decode(payload))
-
-      if "exp" in claims:
-        return datetime.fromtimestamp(claims["exp"], tz=timezone.utc)
-      
-      raise Exception("Failed to decode JWT expiry - no 'exp' claim found")
-    except Exception:
-      _LOGGER.debug("Failed to decode JWT expiry - falling back to default expiration", exc_info=True)
-      raise
+    payload = token.split(".")[1]
+    payload += "=" * (-len(payload) % 4)
+    claims = json.loads(base64.urlsafe_b64decode(payload))
+    return datetime.fromtimestamp(claims["exp"], tz=timezone.utc)
 
   def map_electricity_meters(self, meter_point):
     is_export = (meter_point["meterPoint"]["direction"] == 'EXPORT') \
@@ -1160,46 +1172,83 @@ class OctopusEnergyApiClient:
   async def async_get_electricity_meter_readings(self, account_id: str, limit: int, mpan: str | None = None) -> list[dict]:
     """Get one page of cumulative register readings per active electricity meter."""
     await self.async_refresh_token()
-
-    try:
-      client = await self._create_client_session()
-      url = f'{self._base_url}/v1/graphql/'
-      payload = {
-        "query": electricity_meter_readings_query,
-        "variables": { "accountNumber": account_id, "limit": limit },
-      }
-      headers = { "Authorization": self._graphql_token, integration_context_header: "electricity-meter-readings" }
-      async with client.post(url, json=payload, headers=headers) as response:
-        body = await self.__async_read_response__(response, url)
-    except TimeoutError:
-      _LOGGER.warning(f'Failed to connect. Timeout of {self._timeout} exceeded.')
-      raise TimeoutException()
-
-    account = ((body or {}).get("data") or {}).get("account")
+    payload = {
+      "query": electricity_meter_readings_query,
+      "variables": { "accountNumber": account_id, "limit": limit },
+    }
+    headers = { "Authorization": self._graphql_token, integration_context_header: "electricity-meter-readings" }
+    body = await self.__async_post_graphql(self._base_url, payload, headers)
+    data = body.get("data")
+    account = data.get("account") if isinstance(data, dict) else None
     if account is None:
       raise RequestException("Failed to retrieve electricity meter readings", ["No account data returned"])
 
+    invalid = "Octopus Energy returned invalid electricity meter readings"
+    if not isinstance(account, dict):
+      raise RequestException(invalid, [])
     meters = {}
-    for agreement in account.get("electricityAgreements") or []:
-      meter_point = (agreement or {}).get("meterPoint")
-      if meter_point is None or (mpan is not None and meter_point["mpan"] != mpan):
+    for agreement in self.__nullable_graphql_objects(account.get("electricityAgreements"), invalid):
+      point = agreement.get("meterPoint")
+      if point is None:
         continue
-      for meter in meter_point.get("meters") or []:
-        if meter is None:
-          continue
-        connection = meter.get("readings")
-        key = (meter_point["mpan"], meter["serial_number"])
+      if not isinstance(point, dict) or not isinstance(point.get("mpan"), str) or not point["mpan"]:
+        raise RequestException(invalid, [])
+      point_mpan = point["mpan"]
+      if mpan is not None and point_mpan != mpan:
+        continue
+      for meter in self.__nullable_graphql_objects(point.get("meters"), invalid):
+        serial_number = meter.get("serial_number")
+        if not isinstance(serial_number, str) or not serial_number:
+          raise RequestException(invalid, [])
+        readings, has_more = self.__parse_electricity_meter_readings(meter.get("readings"), invalid)
+        key = (point_mpan, serial_number)
         meters[key] = {
-          "mpan": meter_point["mpan"],
-          "direction": meter_point.get("direction"),
-          "serial_number": meter["serial_number"],
-          "readings": None if connection is None else [
-            edge["node"] for edge in connection["edges"] if edge and edge.get("node") is not None
-          ],
-          "has_more": None if connection is None else connection["pageInfo"]["hasNextPage"],
+          "mpan": point_mpan,
+          "direction": point.get("direction"),
+          "serial_number": serial_number,
+          "readings": readings,
+          "has_more": has_more,
         }
 
     return list(meters.values())
+
+  @staticmethod
+  def __nullable_graphql_objects(values, error_message):
+    if values is None:
+      return []
+    if not isinstance(values, list):
+      raise RequestException(error_message, [])
+    objects = [value for value in values if value is not None]
+    if any(not isinstance(value, dict) for value in objects):
+      raise RequestException(error_message, [])
+    return objects
+
+  def __parse_electricity_meter_readings(self, connection, error_message):
+    if connection is None:
+      return None, None
+    if not isinstance(connection, dict):
+      raise RequestException(error_message, [])
+    edges = connection.get("edges")
+    if edges is None:
+      return None, None
+
+    readings = []
+    for edge in self.__nullable_graphql_objects(edges, error_message):
+      node = edge.get("node")
+      if node is not None:
+        if not isinstance(node, dict):
+          raise RequestException(error_message, [])
+        readings.append(node)
+
+    page_info = connection.get("pageInfo")
+    if page_info is None:
+      return readings, None
+    if not isinstance(page_info, dict):
+      raise RequestException(error_message, [])
+    has_more = page_info.get("hasNextPage")
+    if has_more is not None and not isinstance(has_more, bool):
+      raise RequestException(error_message, [])
+    return readings, has_more
 
   async def async_run_rest_operation(
     self, operation: str, path_parameters: dict, query_parameters: dict, *, max_pages: int = 1,
@@ -1224,22 +1273,24 @@ class OctopusEnergyApiClient:
     else:
       raise ValueError(f"Unknown target '{target}' - expected 'octopus' or 'kraken'")
 
+    payload = { "query": query }
+    if variables is not None:
+      payload["variables"] = variables
+    headers = { "Authorization": f"{self._graphql_token}" }
+    return await self.__async_post_graphql(base_url, payload, headers, ignore_errors=True)
+
+  async def __async_post_graphql(self, base_url, payload, headers, *, ignore_errors=False, redact_errors=False):
+    url = f'{base_url}/v1/graphql/'
     try:
       client = await self._create_client_session()
-      url = f'{base_url}/v1/graphql/'
-
-      payload = { "query": query }
-      if variables is not None:
-        payload["variables"] = variables
-
-      headers = { "Authorization": f"{self._graphql_token}" }
       async with client.post(url, json=payload, headers=headers, timeout=self._timeout, allow_redirects=False) as response:
-        # Errors are surfaced to the caller as part of the response, rather than raised, so they can be inspected for debugging purposes
-        return await self.__async_read_response__(response, url, ignore_errors=True)
-
+        return await self.__async_read_response__(
+          response, url, ignore_errors=ignore_errors, redact_errors=redact_errors, not_found_is_empty=False,
+        )
     except TimeoutError:
-      _LOGGER.warning(f'Failed to connect. Timeout of {self._timeout} exceeded.')
-      raise TimeoutException()
+      raise TimeoutException("Octopus Energy API request timed out") from None
+    except (aiohttp.ClientError, OSError):
+      raise ConnectionException("Could not reach the Octopus Energy API") from None
 
   async def async_get_heat_pump_ids(self, account_id: str, property_ids: list[str]):
     """Get the user's heat pump ids"""
@@ -2477,47 +2528,40 @@ class OctopusEnergyApiClient:
       "end": as_utc(parse_datetime(item["interval_end"]))
     }
 
-  async def __async_read_response__(self, response, url, ignore_errors = False, accepted_error_codes = []):
-    """Reads the response, logging any json errors"""
+  async def __async_read_response__(
+    self, response, url, ignore_errors=False, accepted_error_codes=None, *,
+    redact_errors=False, not_found_is_empty=True,
+  ):
+    """Decode a successful response and classify upstream failures."""
+    request_context = response.request_info.headers.get(integration_context_header, "Unknown")
+    status = response.status
 
-    request_context = response.request_info.headers[integration_context_header] if integration_context_header in response.request_info.headers else "Unknown"
-
-    text = await response.text()
-
-    if response.status >= 400:
-      if response.status >= 500:
-        msg = f'Response received - {url} ({request_context}) - DO NOT REPORT - Octopus Energy server error ({url}): {response.status}; {text}'
-        _LOGGER.warning(msg)
-        raise ServerException(msg)
-      elif response.status in [401, 403]:
-        # For some reason cloudfront errors are returning a 403 status code, so we need to check the response text to see if it is a cloudfront error or an unauthenticated request
-        if response.status == 403 and "The request could not be satisfied" in text and "cloudfront" in text:
-          msg = f'Response received - {url} ({request_context}) - DO NOT REPORT - Octopus Energy server error ({url}): {response.status}; {text}'
-          _LOGGER.info(msg)
-          raise ServerException(msg)
-        else:
-          msg = f'Response received - {url} ({request_context}) - Unauthenticated request: {response.status}; {text}'
-          # Reset the GraphQL token and refresh token so that we can re-authenticate on the next request
-          self._graphql_token = None
-          self._graphql_expiration = None
-          self._graphql_refresh_token = None
-          self._graphql_refresh_token_expiration = None
-          _LOGGER.warning(msg)
-          raise AuthenticationException(msg, [])
-      elif response.status not in [404]:
-        msg = f'Response received - {url} ({request_context}) - Failed to send request: {response.status}; {text}'
-        _LOGGER.warning(msg)
-        raise RequestException(msg, [])
-      
-      _LOGGER.info(f"Response received - {url} ({request_context}) - Unexpected response received: {response.status}; {text}")
+    if status >= 500:
+      raise ServerException(f"Octopus Energy API server error (HTTP {status})")
+    if status in (401, 403):
+      # CloudFront can use 403 for an upstream outage as well as a failed authorization.
+      if status == 403:
+        try:
+          text = await response.text()
+        except UnicodeError:
+          text = ""
+        if "The request could not be satisfied" in text and "cloudfront" in text.lower():
+          raise ServerException("Octopus Energy API server error (HTTP 403)")
+      self._graphql_token = None
+      self._graphql_expiration = None
+      self._graphql_refresh_token = None
+      self._graphql_refresh_expiration = None
+      raise AuthenticationException(f"Octopus Energy authentication failed (HTTP {status})", [])
+    if status == 404 and not_found_is_empty:
       return None
-    
-    _LOGGER.debug(f'Response received - {url} ({request_context}) - Successful response')
+    if not 200 <= status < 300:
+      raise RequestException(f"Octopus Energy API request failed (HTTP {status})", [])
 
-    data_as_json = None
     try:
-      data_as_json = json.loads(text)
-    except:
-      raise Exception(f'Failed to extract response json: {url}; {text}')
-    
-    return process_graphql_response(data_as_json, url, request_context, ignore_errors, accepted_error_codes)
+      data = json.loads(await response.text())
+    except (ValueError, RecursionError):
+      raise RequestException("Octopus Energy API returned invalid JSON", []) from None
+
+    return process_graphql_response(
+      data, url, request_context, ignore_errors, accepted_error_codes or [], redact_errors=redact_errors,
+    )

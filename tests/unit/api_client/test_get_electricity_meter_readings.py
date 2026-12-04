@@ -73,6 +73,8 @@ async def test_returns_bounded_readings_for_active_meters(monkeypatch, mpan):
       "variables": {"accountNumber": "A-TEST", "limit": 5},
     },
     headers={"Authorization": "test-token", integration_context_header: "electricity-meter-readings"},
+    timeout=client._timeout,
+    allow_redirects=False,
   )
   expected = [
     {"mpan": "1234567890000", "direction": "IMPORT", "serial_number": "TEST-METER", "readings": [opening_reading], "has_more": True},
@@ -99,3 +101,46 @@ async def test_timeout_is_translated_to_api_exception(monkeypatch):
   monkeypatch.setattr(client, "_create_client_session", AsyncMock(side_effect=TimeoutError))
   with pytest.raises(TimeoutException):
     await client.async_get_electricity_meter_readings("A-TEST", 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("connection,readings,has_more", [
+  ({"edges": None, "pageInfo": {"hasNextPage": False}}, None, None),
+  ({"edges": [None, {"node": None}], "pageInfo": None}, [], None),
+  ({"edges": [{"node": {"read_at": "2026-12-04T00:00:00Z"}}]}, [{"read_at": "2026-12-04T00:00:00Z"}], None),
+])
+async def test_nullable_reading_connections_keep_missing_and_empty_readings_distinct(monkeypatch, connection, readings, has_more):
+  client, _ = mock_request(monkeypatch, readings_response(connection))
+
+  result = await client.async_get_electricity_meter_readings("A-TEST", 5)
+
+  assert [(meter["readings"], meter["has_more"]) for meter in result] == [(readings, has_more)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("connection", [
+  "invalid response",
+  {"edges": "invalid response"},
+  {"edges": ["invalid response"]},
+  {"edges": [{"node": "invalid response"}]},
+  {"edges": [], "pageInfo": "invalid response"},
+  {"edges": [], "pageInfo": {"hasNextPage": "invalid response"}},
+])
+async def test_malformed_reading_connections_raise_safe_api_error(monkeypatch, connection):
+  client, _ = mock_request(monkeypatch, readings_response(connection))
+
+  with pytest.raises(RequestException, match="^Octopus Energy returned invalid electricity meter readings$") as error:
+    await client.async_get_electricity_meter_readings("A-TEST", 5)
+
+  assert error.value.errors == []
+
+
+def readings_response(connection):
+  return {"data": {"account": {"electricityAgreements": [
+    None,
+    {"meterPoint": None},
+    {"meterPoint": {
+      "mpan": "1234567890000",
+      "meters": [None, {"serial_number": "TEST-METER", "readings": connection}],
+    }},
+  ]}}}

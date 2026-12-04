@@ -2,7 +2,6 @@
 
 from dataclasses import asdict
 
-from aiohttp import ClientError
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
@@ -84,8 +83,6 @@ def async_register_customer_api_services(hass: HomeAssistant) -> None:
       response = await client.async_run_graphql_query(request, variables, target="kraken")
     except ApiException as error:
       raise HomeAssistantError(api_exception_to_string(error)) from error
-    except ClientError as error:
-      raise HomeAssistantError("Could not reach the Octopus GraphQL API") from error
     if not isinstance(response, dict) or not {"data", "errors"}.intersection(response):
       raise HomeAssistantError("Octopus returned an unexpected GraphQL response")
     return response
@@ -125,6 +122,16 @@ def async_register_customer_api_services(hass: HomeAssistant) -> None:
     except ApiException as error:
       raise HomeAssistantError(api_exception_to_string(error)) from error
 
+  async def get_electricity_meter_readings(call: ServiceCall) -> dict:
+    account_id, client = _get_account(hass, call)
+    try:
+      meters = await client.async_get_electricity_meter_readings(
+        account_id, call.data["limit"], call.data.get("mpan"),
+      )
+    except ApiException as error:
+      raise HomeAssistantError(f"Could not retrieve electricity meter readings. {api_exception_to_string(error)}") from error
+    return {"meters": meters}
+
   async def get_smart_meter_data_preferences(call: ServiceCall) -> dict:
     account_id, client = _get_account(hass, call)
     try:
@@ -163,6 +170,11 @@ def async_register_customer_api_services(hass: HomeAssistant) -> None:
     ("get_electricity_meter_status", get_electricity_meter_status, {
       **account,
       vol.Optional("mpan"): cv.string,
+    }),
+    ("get_electricity_meter_readings", get_electricity_meter_readings, {
+      **account,
+      vol.Optional("mpan"): cv.string,
+      vol.Optional("limit", default=10): limit,
     }),
     ("get_smart_meter_data_preferences", get_smart_meter_data_preferences, account),
   )

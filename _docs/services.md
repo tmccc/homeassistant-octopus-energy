@@ -279,11 +279,11 @@ Removes all cache files that the integration has stored on disk (e.g. account, t
 
 ### octopus_energy.get_electricity_meter_readings
 
-Returns one page of cumulative register readings from Octopus for the active electricity meters on a configured account. This includes any opening or customer-submitted readings Octopus returns in that page. Use `response_variable` to access the result in a script or automation.
+Returns one page of cumulative register readings from Octopus for the active electricity meters on a configured account. This includes any opening or customer-submitted readings Octopus returns in that page. This action requires a Home Assistant administrator. Use `response_variable` to access the result in a script or automation.
 
 | Attribute | Optional | Description |
 | --- | --- | --- |
-| `data.account_id` | `no` | The Octopus account number configured in Home Assistant. |
+| `data.account_id` | `yes` | The Octopus account number configured in Home Assistant. Leave it out if only one account is configured. |
 | `data.mpan` | `yes` | The meter point number to include. The default includes all active electricity meters on the account. |
 | `data.limit` | `yes` | Maximum readings per meter from 1 to 50, default 10. |
 
@@ -318,7 +318,7 @@ The GraphQL catalogue is a snapshot of the UK reference operations for which Oct
 
 ### octopus_energy.call_graphql_operation
 
-Set `operation` to a field from the catalogue, `operation_type` to `query` or `mutation` (default `query`), and `arguments` to the root field's inputs as a mapping. When an operation has an `accountNumber` argument and you omit it, the action uses the selected integration account's number. A number explicitly supplied in the arguments is sent to Octopus for authorization with the selected account's key.
+Set `operation` to a field from the catalogue, `operation_type` to `query` or `mutation` (default `query`), and `arguments` to the root field's inputs as a mapping. If the operation requires an `accountNumber` and you leave it out, the action uses the selected integration account's number. Optional `accountNumber` arguments are omitted unless you explicitly supply one. The selected account's API key authorizes the request.
 
 For object, interface or union responses, set `selection` to the fields you need, enclosed in braces. Nested fields, aliases, inline fragments and directives are supported. You can pass nested field arguments inline, use the root argument variables, or declare additional `selection_variables` as a mapping of variable names to `{type, value}`. Scalars and enums return their values directly. The response carries Octopus's GraphQL `data` and any `errors`. Check for `errors` when handling a response, as Octopus can return data and errors together. Invoke a mutation only when you intend to perform the corresponding operation on your Octopus account.
 
@@ -357,6 +357,8 @@ response_variable: octopus_products
 ### octopus_energy.get_customer_billing
 
 Returns balance, issued bill summaries, transactions and flags for further pages. `statement_limit` and `transaction_limit` each default to 10 and can be set from 1 to 50. Money values use integer `amount_minor_units` and an ISO currency code, for example `1234` with `GBP` represents £12.34.
+
+A response can include a balance and statements with `null` transactions when Octopus does not provide usable amounts for the transaction page.
 
 ### octopus_energy.get_electricity_meter_status
 

@@ -61,6 +61,8 @@ async def test_read_customer_billing_keeps_the_api_sign_currency_and_minor_units
     "has_more_transactions": False,
   }
   assert CUSTOMER_BILLING_QUERY.lstrip().startswith("query ")
+  assert "amount_minor_units: amountAsMinorUnits" in CUSTOMER_BILLING_QUERY
+  assert "currency: currencyDetails { code: iso4217CurrencyCode }" in CUSTOMER_BILLING_QUERY
   assert "temporaryUrl" not in CUSTOMER_BILLING_QUERY
   client.async_run_graphql_query.assert_awaited_once_with(
     CUSTOMER_BILLING_QUERY,
@@ -77,6 +79,67 @@ async def test_empty_bills_and_unavailable_transactions_are_distinct():
   result = await async_get_customer_billing(client, "A-SAMPLE")
   assert result["statements"] == [] and result["has_more_statements"] is False
   assert result["transactions"] is None and result["has_more_transactions"] is None
+
+
+@pytest.mark.asyncio
+async def test_null_billing_edges_and_page_info_keep_the_balance_available():
+  client = api_client({"data": {"account": {
+    "balance": money(200),
+    "statements": {"edges": [], "pageInfo": None},
+    "transactions": {"edges": None, "pageInfo": {"hasNextPage": False}},
+  }}})
+
+  assert await async_get_customer_billing(client, "A-SAMPLE") == {
+    "balance": {"amount_minor_units": 200, "currency": "GBP"},
+    "statements": [],
+    "has_more_statements": None,
+    "transactions": None,
+    "has_more_transactions": None,
+  }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account_fields", [
+  {},
+  {"balance": None},
+  {"balance": {"currency": {"code": "GBP"}}},
+  {"balance": {"amount_minor_units": 100, "currency": None}},
+  {"balance": money(100, "gbp")},
+  {"balance": money(100, None)},
+  {"balance": money(True)},
+  {"balance": money("10.5")},
+  {"balance": money("1_000")},
+])
+async def test_missing_or_invalid_balance_is_reported_as_an_api_error(account_fields):
+  client = api_client({"data": {"account": account_fields}})
+
+  with pytest.raises(RequestException, match="Invalid Octopus money"):
+    await async_get_customer_billing(client, "A-SAMPLE")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_money", [
+  {"amount": None, "balance_after": money(200)},
+  {"amount": money(-100), "balance_after": {"amount_minor_units": 200, "currency": {}}},
+  {"amount": money(-100)},
+])
+async def test_invalid_transaction_money_marks_the_whole_page_as_unavailable(invalid_money):
+  statement = {"id": "bill-test", "type": "STATEMENT", "issued_date": None, "from_date": None, "to_date": None}
+  valid_transaction = {"id": "valid", "type": "Charge", "amount": money(-20), "balance_after": money(100)}
+  invalid_transaction = {"id": "invalid", "type": "Charge", **invalid_money}
+  client = api_client({"data": {"account": {
+    "balance": money("+200"),
+    "statements": connection([statement], True),
+    "transactions": connection([valid_transaction, invalid_transaction], True),
+  }}})
+
+  assert await async_get_customer_billing(client, "A-SAMPLE") == {
+    "balance": {"amount_minor_units": 200, "currency": "GBP"},
+    "statements": [statement],
+    "transactions": None,
+    "has_more_statements": True,
+    "has_more_transactions": None,
+  }
 
 
 @pytest.mark.asyncio

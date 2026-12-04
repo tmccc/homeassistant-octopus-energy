@@ -1,5 +1,6 @@
 """Read-only customer billing, electricity supply and smart meter preferences."""
 
+import re
 from typing import NotRequired, TypedDict
 
 from . import OctopusEnergyApiClient, RequestException, process_graphql_response
@@ -174,19 +175,58 @@ def _account(data: dict) -> dict:
   return data["account"]
 
 
-def _money(money: dict) -> CustomerMoney:
-  amount = money["amount_minor_units"]
-  if type(amount) is not int and not isinstance(amount, str):
+def _money(money: object) -> CustomerMoney:
+  if not isinstance(money, dict):
+    raise RequestException("Invalid Octopus money data", ["Expected a money object"])
+
+  amount = money.get("amount_minor_units")
+  if type(amount) is not int and not (isinstance(amount, str) and re.fullmatch(r"[+-]?[0-9]+", amount)):
     raise RequestException("Invalid Octopus money amount", ["Expected integer minor units"])
   try:
     amount_in_minor_units = int(amount)
   except ValueError as error:
     raise RequestException("Invalid Octopus money amount", ["Expected integer minor units"]) from error
-  return {"amount_minor_units": amount_in_minor_units, "currency": money["currency"]["code"]}
+
+  currency = money.get("currency")
+  code = currency.get("code") if isinstance(currency, dict) else None
+  if not isinstance(code, str) or re.fullmatch(r"[A-Z]{3}", code) is None:
+    raise RequestException("Invalid Octopus money currency", ["Expected a three-letter currency code"])
+  return {"amount_minor_units": amount_in_minor_units, "currency": code}
 
 
-def _nodes(connection: dict) -> list[dict]:
-  return [edge["node"] for edge in connection.get("edges") or [] if edge and edge.get("node") is not None]
+def _billing_page(connection: object) -> tuple[list[dict] | None, bool | None]:
+  if connection is None:
+    return None, None
+  invalid = "Octopus Energy returned an invalid billing page"
+  if not isinstance(connection, dict):
+    raise RequestException(invalid, [])
+  edges = connection.get("edges")
+  if edges is None:
+    return None, None
+  if not isinstance(edges, list):
+    raise RequestException(invalid, [])
+
+  nodes = []
+  for edge in edges:
+    if edge is None:
+      continue
+    if not isinstance(edge, dict):
+      raise RequestException(invalid, [])
+    node = edge.get("node")
+    if node is not None:
+      if not isinstance(node, dict):
+        raise RequestException(invalid, [])
+      nodes.append(node)
+
+  page = connection.get("pageInfo")
+  if page is None:
+    return nodes, None
+  if not isinstance(page, dict):
+    raise RequestException(invalid, [])
+  has_next_page = page.get("hasNextPage")
+  if has_next_page is not None and not isinstance(has_next_page, bool):
+    raise RequestException(invalid, [])
+  return nodes, has_next_page
 
 
 async def async_get_customer_billing(
@@ -200,18 +240,25 @@ async def async_get_customer_billing(
     "statementLimit": statement_limit,
     "transactionLimit": transaction_limit,
   }, "customer billing"))
-  statements = account.get("statements")
-  transactions = account.get("transactions")
+  balance = _money(account.get("balance"))
+  statements, has_more_statements = _billing_page(account.get("statements"))
+  try:
+    transactions, has_more_transactions = _billing_page(account.get("transactions"))
+    if transactions is not None:
+      transactions = [
+        {**transaction, "amount": _money(transaction.get("amount")), "balance_after": _money(transaction.get("balance_after"))}
+        for transaction in transactions
+      ]
+  except RequestException:
+    # Returning a subset would make the transaction page look complete.
+    transactions, has_more_transactions = None, None
 
   return {
-    "balance": _money(account["balance"]),
-    "statements": None if statements is None else _nodes(statements),
-    "transactions": None if transactions is None else [
-      {**transaction, "amount": _money(transaction["amount"]), "balance_after": _money(transaction["balance_after"])}
-      for transaction in _nodes(transactions)
-    ],
-    "has_more_statements": None if statements is None else statements["pageInfo"]["hasNextPage"],
-    "has_more_transactions": None if transactions is None else transactions["pageInfo"]["hasNextPage"],
+    "balance": balance,
+    "statements": statements,
+    "transactions": transactions,
+    "has_more_statements": has_more_statements,
+    "has_more_transactions": has_more_transactions,
   }
 
 

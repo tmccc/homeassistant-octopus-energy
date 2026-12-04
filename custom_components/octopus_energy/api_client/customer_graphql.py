@@ -61,14 +61,14 @@ def build_customer_graphql_request(
   selection: str | None = None,
   selection_variables: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-  """Build a single root operation with typed variables and an optional field selection."""
+  """Build a GraphQL operation, defaulting a required account number to the selected account."""
   metadata = catalog["operations"].get(kind, {}).get(operation)
   if metadata is None:
     raise ValueError(f"Unknown Octopus customer {kind} {operation!r}")
 
   available_arguments = metadata["arguments"]
   variables = dict(arguments)
-  if "accountNumber" in available_arguments:
+  if available_arguments.get("accountNumber", {}).get("required"):
     variables.setdefault("accountNumber", account_id)
 
   unexpected = sorted(set(variables) - set(available_arguments), key=str)

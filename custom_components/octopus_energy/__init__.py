@@ -544,29 +544,6 @@ async def async_setup(hass, config):
 
   hass.services.async_register(DOMAIN, "clear_all_cache_files", clear_all_cache_files)
 
-  async def get_electricity_meter_readings(call):
-    account_id = call.data[CONFIG_ACCOUNT_ID]
-    client = get_account_client(hass, account_id)
-    try:
-      meters = await client.async_get_electricity_meter_readings(
-        account_id, call.data["limit"], call.data.get("mpan")
-      )
-    except ApiException as error:
-      raise HomeAssistantError(f"Could not retrieve electricity meter readings. {api_exception_to_string(error)}") from error
-    return { "meters": meters }
-
-  hass.services.async_register(
-    DOMAIN,
-    "get_electricity_meter_readings",
-    get_electricity_meter_readings,
-    schema=vol.Schema({
-      vol.Required(CONFIG_ACCOUNT_ID): cv.string,
-      vol.Optional("mpan"): cv.string,
-      vol.Optional("limit", default=10): vol.All(cv.positive_int, vol.Range(min=1, max=50)),
-    }),
-    supports_response=SupportsResponse.ONLY,
-  )
-
   last_graphql_query_at: datetime | None = None
 
   async def run_graphql_query(call):
@@ -580,7 +557,10 @@ async def async_setup(hass, config):
     client = get_account_client(hass, call.data[CONFIG_ACCOUNT_ID])
     last_graphql_query_at = current
 
-    return await client.async_run_graphql_query(call.data["query"], call.data.get("variables"), call.data["target"])
+    try:
+      return await client.async_run_graphql_query(call.data["query"], call.data.get("variables"), call.data["target"])
+    except ApiException as error:
+      raise HomeAssistantError(api_exception_to_string(error)) from error
 
   async_register_admin_service(
     hass,

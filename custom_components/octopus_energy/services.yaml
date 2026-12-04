@@ -8,12 +8,11 @@ clear_all_cache_files:
 
 get_electricity_meter_readings:
   name: Get electricity meter readings
-  description: Returns a page of cumulative register readings for each active electricity meter on an account.
+  description: Returns a page of cumulative register readings for each active electricity meter on an account. Requires a Home Assistant administrator.
   fields:
     account_id:
       name: Account ID
-      description: The Octopus account number configured in Home Assistant.
-      required: true
+      description: Leave blank when one Octopus account is configured.
       selector:
         text:
     mpan:
