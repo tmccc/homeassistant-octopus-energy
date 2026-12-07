@@ -24,7 +24,7 @@ from ..const import (
 
 from ..api_client import ApiException, OctopusEnergyApiClient
 from ..api_client.intelligent_dispatches import IntelligentDispatchItem, IntelligentDispatches, SimpleIntelligentDispatchItem
-from . import BaseCoordinatorResult
+from . import BaseCoordinatorResult, register_refresh_coordinator
 from ..api_client.intelligent_device import IntelligentDevice
 from ..storage.intelligent_dispatches import async_save_cached_intelligent_dispatches
 
@@ -375,3 +375,4 @@ async def async_setup_intelligent_dispatches_coordinator(
     refresh_dispatches=async_update_intelligent_dispatches_data,
     manual_dispatch_refreshes=manual_dispatch_refreshes
   )
+  register_refresh_coordinator(hass, account_id, "intelligent_dispatches", hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DISPATCHES_COORDINATOR.format(device_id)], 2)

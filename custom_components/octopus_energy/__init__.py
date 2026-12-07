@@ -41,6 +41,7 @@ from .config.main import async_migrate_main_config
 from .config.cost_tracker import async_migrate_cost_tracker_config, build_cost_tracker_unique_id
 from .cost_tracker.base import get_cost_tracker_unique_id
 from .customer_api_services import async_register_customer_api_services, get_account_client
+from .refresh_all import async_refresh_all_account_data
 from .utils import get_active_tariff, get_tariff_parts
 from .utils.debug_overrides import async_get_account_debug_override, async_get_meter_debug_override
 from .utils.error import api_exception_to_string
@@ -121,6 +122,8 @@ _LOGGER = logging.getLogger(__name__)
 SCAN_INTERVAL = timedelta(minutes=1)
 
 RUN_GRAPHQL_QUERY_MINIMUM_INTERVAL = timedelta(minutes=1)
+REFRESH_ALL_MINIMUM_INTERVAL = timedelta(minutes=1)
+REFRESH_ALL_EVENT = f"{DOMAIN}_refresh_all"
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 async def async_remove_config_entry_device(
@@ -681,6 +684,78 @@ async def async_unload_entry(hass, entry):
 async def async_setup(hass, config):
   """Set up is called when Home Assistant is loading our component."""
   async_register_customer_api_services(hass)
+
+  last_refresh_all_at: dict[str, datetime] = {}
+
+  async def refresh_all_data(call):
+    """Fetch all loaded Octopus account sources immediately."""
+    requested_account = call.data.get(CONFIG_ACCOUNT_ID)
+    entries = [
+      entry for entry in hass.config_entries.async_entries(DOMAIN, include_ignore=False)
+      if entry.state is ConfigEntryState.LOADED
+      and entry.data.get(CONFIG_KIND) == CONFIG_KIND_ACCOUNT
+      and (requested_account is None or entry.data.get(CONFIG_ACCOUNT_ID) == requested_account)
+    ]
+    if not entries:
+      raise ServiceValidationError("No matching loaded Octopus account was found")
+
+    current = utcnow()
+    for entry in entries:
+      account_id = entry.data[CONFIG_ACCOUNT_ID]
+      last = last_refresh_all_at.get(account_id)
+      if last is not None and current < last + REFRESH_ALL_MINIMUM_INTERVAL:
+        raise ServiceValidationError(
+          f"This account was refreshed recently. Try again after "
+          f"{as_local(last + REFRESH_ALL_MINIMUM_INTERVAL).isoformat()}"
+        )
+    for entry in entries:
+      last_refresh_all_at[entry.data[CONFIG_ACCOUNT_ID]] = current
+
+    accounts = []
+    for entry in entries:
+      account_id = entry.data[CONFIG_ACCOUNT_ID]
+      account_data = hass.data.get(DOMAIN, {}).get(account_id)
+      if account_data is None:
+        accounts.append({"account_id": account_id, "error": "Account data is unavailable"})
+        continue
+      result = await async_refresh_all_account_data(account_data)
+      registry = er.async_get(hass)
+      related_entries = [entry, *_account_children(hass, account_id)]
+      derived_entities = [
+        entity.entity_id
+        for related_entry in related_entries
+        for entity in er.async_entries_for_config_entry(registry, related_entry.entry_id)
+        if entity.domain == "sensor"
+        and entity.platform == DOMAIN
+        and entity.disabled_by is None
+        and ("_previous_accumulative_" in entity.unique_id or entity.unique_id.endswith("_baseline"))
+        and hass.states.get(entity.entity_id) is not None
+      ]
+      if derived_entities:
+        try:
+          await hass.services.async_call(
+            "homeassistant", "update_entity", {"entity_id": derived_entities}, blocking=True,
+          )
+          result["derived_sensors_refreshed"] = len(derived_entities)
+        except Exception as error:
+          _LOGGER.warning("Manual refresh of derived Octopus sensors failed (%s)", type(error).__name__)
+          result["derived_sensors_refreshed"] = 0
+          result["derived_sensor_error"] = type(error).__name__
+      accounts.append({"account_id": account_id, **result})
+
+    # Trigger-based template dashboards can listen for this event and fetch
+    # their own account, billing and enrolment data. The event is asynchronous.
+    hass.bus.async_fire(REFRESH_ALL_EVENT)
+    return {"accounts": accounts, "dashboard_refresh_requested": True}
+
+  async_register_admin_service(
+    hass,
+    DOMAIN,
+    "refresh_all_data",
+    refresh_all_data,
+    schema=vol.Schema({vol.Optional(CONFIG_ACCOUNT_ID): cv.string}),
+    supports_response=SupportsResponse.OPTIONAL,
+  )
 
   async def purge_invalid_external_statistic_ids(call):
     """Handle the service call."""

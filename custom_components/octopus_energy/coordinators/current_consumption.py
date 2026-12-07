@@ -13,7 +13,7 @@ from ..const import (
 )
 
 from ..api_client import (ApiException, OctopusEnergyApiClient)
-from . import BaseCoordinatorResult
+from . import BaseCoordinatorResult, register_refresh_coordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -113,4 +113,5 @@ async def async_create_current_consumption_coordinator(hass, account_id: str, cl
     always_update=True
   )
 
+  register_refresh_coordinator(hass, account_id, "current_consumption", coordinator, 5)
   return coordinator

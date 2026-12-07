@@ -17,7 +17,7 @@ from ..const import (
 
 from ..api_client import ApiException, OctopusEnergyApiClient
 from ..api_client.wheel_of_fortune import WheelOfFortuneSpinsResponse
-from . import BaseCoordinatorResult
+from . import BaseCoordinatorResult, register_refresh_coordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -94,4 +94,5 @@ async def async_setup_wheel_of_fortune_spins_coordinator(hass, account_id: str):
     always_update=True
   )
 
+  register_refresh_coordinator(hass, account_id, "wheel_of_fortune", coordinator, 5)
   return coordinator

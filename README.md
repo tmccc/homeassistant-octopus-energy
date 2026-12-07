@@ -32,6 +32,7 @@ Below are the main features of the integration
 * [Wheel of fortune support](https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/entities/wheel_of_fortune/)
 * [Heat Pump support](https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/entities/heat_pump)
 * [UK customer API actions](./_docs/services.md#octopus-energy-uk-customer-api) for REST and GraphQL, with dedicated billing, electricity meter status and smart-meter preference actions
+* [Manual refresh of loaded account data](./_docs/services.md#octopus_energyrefresh_all_data) without clearing caches or restarting Home Assistant
 
 ## How to install
 

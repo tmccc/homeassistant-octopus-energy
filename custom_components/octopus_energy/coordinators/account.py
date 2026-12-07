@@ -23,7 +23,7 @@ from ..const import (
 )
 
 from ..api_client import ApiException, AuthenticationException, OctopusEnergyApiClient
-from . import BaseCoordinatorResult
+from . import BaseCoordinatorResult, register_refresh_coordinator
 from ..storage.account import async_save_cached_account
 from ..utils import get_active_tariff
 from ..utils.repairs import safe_repair_key
@@ -305,3 +305,4 @@ async def async_setup_account_info_coordinator(hass, account_id: str, entry_id: 
     update_interval=timedelta(seconds=COORDINATOR_REFRESH_IN_SECONDS),
     always_update=True
   )
+  register_refresh_coordinator(hass, account_id, "account", hass.data[DOMAIN][account_id][DATA_ACCOUNT_COORDINATOR], 0)

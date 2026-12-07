@@ -17,6 +17,7 @@ from ..api_client import (ApiException)
 from ..api_client_home_pro import OctopusEnergyHomeProApiClient
 
 from .current_consumption import CurrentConsumptionCoordinatorResult
+from . import register_refresh_coordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -97,4 +98,5 @@ async def async_create_home_pro_current_consumption_coordinator(hass, account_id
     always_update=True
   )
 
+  register_refresh_coordinator(hass, account_id, "home_pro_consumption", coordinator, 5)
   return coordinator

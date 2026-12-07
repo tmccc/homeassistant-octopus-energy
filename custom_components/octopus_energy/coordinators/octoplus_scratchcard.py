@@ -13,7 +13,7 @@ from ..const import (
   DOMAIN,
   REFRESH_RATE_IN_MINUTES_OCTOPLUS_SCRATCHCARD,
 )
-from . import BaseCoordinatorResult
+from . import BaseCoordinatorResult, register_refresh_coordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ async def async_setup_octoplus_scratchcard_coordinator(hass, account_id: str):
     )
     return account_data[DATA_OCTOPLUS_SCRATCHCARD]
 
-  return DataUpdateCoordinator(
+  coordinator = DataUpdateCoordinator(
     hass,
     _LOGGER,
     name=f"octoplus_scratchcard_{account_id}",
@@ -69,3 +69,5 @@ async def async_setup_octoplus_scratchcard_coordinator(hass, account_id: str):
     update_interval=timedelta(seconds=COORDINATOR_REFRESH_IN_SECONDS),
     always_update=True,
   )
+  register_refresh_coordinator(hass, account_id, "octoplus_scratchcard", coordinator, 5)
+  return coordinator

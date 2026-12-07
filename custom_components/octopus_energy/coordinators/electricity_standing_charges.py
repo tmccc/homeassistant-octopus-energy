@@ -17,7 +17,7 @@ from ..const import (
 
 from ..api_client import ApiException, OctopusEnergyApiClient
 from ..utils.datetime import local_day_bounds
-from . import BaseCoordinatorResult, get_electricity_meter_tariff
+from . import BaseCoordinatorResult, get_electricity_meter_tariff, register_refresh_coordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,4 +125,5 @@ async def async_setup_electricity_standing_charges_coordinator(hass, account_id:
     always_update=True
   )
 
+  register_refresh_coordinator(hass, account_id, "electricity_standing_charges", coordinator, 3)
   return coordinator

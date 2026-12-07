@@ -28,7 +28,7 @@ from ..const import (
 from ..api_client import ApiException, OctopusEnergyApiClient, RequestException
 from ..api_client.free_electricity_sessions import FreeElectricitySession
 from ..api_client.saving_sessions import SavingSession
-from . import BaseCoordinatorResult
+from . import BaseCoordinatorResult, register_refresh_coordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -320,3 +320,4 @@ async def async_setup_power_up_down_coordinators(hass, account_id: str):
     update_interval=timedelta(seconds=COORDINATOR_REFRESH_IN_SECONDS),
     always_update=True
   )
+  register_refresh_coordinator(hass, account_id, "power_up_down_sessions", hass.data[DOMAIN][account_id][DATA_POWER_UP_DOWN_COORDINATOR], 2)

@@ -20,7 +20,7 @@ from ..const import (
 
 from ..api_client import ApiException, OctopusEnergyApiClient
 from ..api_client.heat_pump import HeatPumpResponse
-from . import BaseCoordinatorResult
+from . import BaseCoordinatorResult, register_refresh_coordinator
 
 from ..heat_pump import mock_heat_pump_status_and_configuration
 
@@ -122,3 +122,4 @@ async def async_setup_heat_pump_coordinator(hass, account_id: str, euid: str, mo
     update_interval=timedelta(seconds=COORDINATOR_REFRESH_IN_SECONDS),
     always_update=True
   )
+  register_refresh_coordinator(hass, account_id, "heat_pump", hass.data[DOMAIN][account_id][DATA_HEAT_PUMP_CONFIGURATION_AND_STATUS_COORDINATOR.format(euid)], 5)

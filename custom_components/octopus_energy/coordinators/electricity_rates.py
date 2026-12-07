@@ -16,6 +16,7 @@ from ..const import (
   DATA_CLIENT,
   DATA_ELECTRICITY_RATES_COORDINATOR_KEY,
   DATA_ELECTRICITY_RATES_KEY,
+  DATA_FORCE_REFRESH_ALL,
   DATA_ACCOUNT,
   DATA_INTELLIGENT_DISPATCHES,
   EVENT_ELECTRICITY_CURRENT_DAY_RATES,
@@ -29,7 +30,7 @@ from ..const import (
 from ..api_client import ApiException, OctopusEnergyApiClient
 from ..coordinators.intelligent_dispatches import IntelligentDispatchesCoordinatorResult
 from ..utils import Tariff, private_rates_to_public_rates
-from . import BaseCoordinatorResult, clear_rates_empty, combine_rates, get_electricity_meter_tariff, raise_rate_events, raise_rates_empty
+from . import BaseCoordinatorResult, clear_rates_empty, combine_rates, get_electricity_meter_tariff, raise_rate_events, raise_rates_empty, register_refresh_coordinator
 from ..intelligent import adjust_intelligent_rates, is_intelligent_product
 from ..utils.rate_information import get_unique_rates, has_peak_rates
 from ..utils.tariff_cache import async_save_cached_tariff_total_unique_rates
@@ -67,7 +68,9 @@ async def async_refresh_electricity_rates_data(
     raise_rates_empty: Callable[[Tariff], None] = None,
     clear_rates_empty: Callable[[Tariff], None] = None,
     minimum_dispatch_duration_in_minutes: int = 0,
-    enforce_intelligent_cap: bool = False
+    enforce_intelligent_cap: bool = False,
+    *,
+    force_refresh: bool = False,
   ) -> ElectricityRatesCoordinatorResult: 
   if (account_info is not None):
     period_from = as_utc((current - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0))
@@ -98,12 +101,12 @@ async def async_refresh_electricity_rates_data(
 
     new_rates = None
     raised_exception = None
-    if (existing_rates_result is None or current >= existing_rates_result.next_refresh):
+    if (force_refresh or existing_rates_result is None or current >= existing_rates_result.next_refresh):
       adjusted_period_from = period_from
       is_new_tariff = True
       if existing_rates_result is not None and existing_rates_result.original_rates is not None and len(existing_rates_result.original_rates) > 0:
         is_new_tariff = existing_rates_result.original_rates[-1]["tariff_code"] != tariff.code
-        if is_new_tariff == False:
+        if is_new_tariff == False and not force_refresh:
           adjusted_period_from = existing_rates_result.original_rates[-1]["end"]
 
           # Rates are retrieved ahead of time, and can change after we've cached them without the tariff code changing
@@ -340,7 +343,8 @@ async def async_setup_electricity_rates_coordinator(hass,
       lambda tariff: raise_rates_empty(hass, account_id, tariff, target_mpan, target_serial_number, True),
       lambda tariff: clear_rates_empty(hass, account_id, tariff),
       minimum_dispatch_duration_in_minutes,
-      enforce_intelligent_cap
+      enforce_intelligent_cap,
+      force_refresh=hass.data[DOMAIN][account_id].get(DATA_FORCE_REFRESH_ALL, False),
     )
 
     return hass.data[DOMAIN][account_id][key]
@@ -356,3 +360,4 @@ async def async_setup_electricity_rates_coordinator(hass,
     update_interval=timedelta(seconds=COORDINATOR_REFRESH_IN_SECONDS),
     always_update=True
   )
+  register_refresh_coordinator(hass, account_id, "electricity_rates", hass.data[DOMAIN][account_id][coordinator_key], 3)

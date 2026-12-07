@@ -16,10 +16,19 @@ from ..utils import (
 )
 from ..utils.rate_information import get_min_max_average_rates
 from ..utils.requests import calculate_next_refresh
-from ..const import DOMAIN, EVENT_TARGET_TIMEFRAME_UPDATE_DATA_SOURCE, EVENT_TARGET_TIMEFRAME_UPDATE_DATA_SOURCE_ID, REPAIR_TARIFF_RATES_EMPTY
+from ..const import DATA_REFRESH_COORDINATORS, DOMAIN, EVENT_TARGET_TIMEFRAME_UPDATE_DATA_SOURCE, EVENT_TARGET_TIMEFRAME_UPDATE_DATA_SOURCE_ID, REPAIR_TARIFF_RATES_EMPTY
 from ..utils.repairs import safe_repair_key
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def register_refresh_coordinator(hass, account_id: str, category: str, coordinator, stage: int):
+  """Keep account coordinators available to a manual refresh in dependency order."""
+  coordinators = hass.data[DOMAIN][account_id].setdefault(DATA_REFRESH_COORDINATORS, [])
+  if not any(registered is coordinator for _, _, registered in coordinators):
+    coordinators.append((stage, category, coordinator))
+    coordinators.sort(key=lambda item: item[0])
+  return coordinator
 
 class MultiCoordinatorEntity(CoordinatorEntity):
   def __init__(self, primary_coordinator, secondary_coordinators):

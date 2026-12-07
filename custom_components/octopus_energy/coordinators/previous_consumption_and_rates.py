@@ -28,7 +28,7 @@ from ..utils.datetime import local_day_bounds
 
 from ..intelligent import adjust_intelligent_rates, is_intelligent_product
 from ..coordinators.intelligent_dispatches import IntelligentDispatchesCoordinatorResult
-from . import BaseCoordinatorResult, get_electricity_meter_tariff, get_gas_meter_tariff
+from . import BaseCoordinatorResult, get_electricity_meter_tariff, get_gas_meter_tariff, register_refresh_coordinator
 from ..utils.rate_information import get_min_max_average_rates
 from ..octoplus import get_octoplus_historic_consumption_dates, is_octoplus_weekend, OctoplusSessionConsumptionDate
 
@@ -553,4 +553,5 @@ async def async_create_previous_consumption_and_rates_coordinator(
 
   hass.data[DOMAIN][account_id][DATA_PREVIOUS_CONSUMPTION_COORDINATOR_KEY.format(identifier, serial_number)] = coordinator
 
+  register_refresh_coordinator(hass, account_id, "previous_consumption", coordinator, 4)
   return coordinator

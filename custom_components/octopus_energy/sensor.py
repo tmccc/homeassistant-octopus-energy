@@ -134,6 +134,7 @@ from .const import (
   DATA_INTELLIGENT_DEVICES,
   DATA_INTELLIGENT_DISPATCHES_COORDINATOR,
   DATA_INTELLIGENT_SETTINGS_COORDINATOR,
+  DATA_OCTOPLUS_POINTS_ENTITY,
   DATA_PREVIOUS_CONSUMPTION_COORDINATOR_KEY,
   DATA_POWER_UP_DOWN_COORDINATOR,
   DEFAULT_CALORIFIC_VALUE,
@@ -348,7 +349,9 @@ async def async_setup_default_sensors(hass: HomeAssistant, config, async_add_ent
     )
 
   if octoplus_enrolled:
-    entities.append(OctopusEnergyOctoplusPoints(hass, client, account_id))
+    octoplus_points = OctopusEnergyOctoplusPoints(hass, client, account_id)
+    hass.data[DOMAIN][account_id][DATA_OCTOPLUS_POINTS_ENTITY] = octoplus_points
+    entities.append(octoplus_points)
     entities.append(OctopusEnergyOctoplusWeekendHappyHours(hass, power_up_down_coordinator, account_id))
 
     if legacy_saving_sessions_free_electricity_present:

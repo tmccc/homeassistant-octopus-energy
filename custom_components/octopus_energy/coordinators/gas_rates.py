@@ -13,6 +13,7 @@ from ..const import (
   DATA_ACCOUNT_COORDINATOR,
   DOMAIN,
   DATA_GAS_RATES_KEY,
+  DATA_FORCE_REFRESH_ALL,
   DATA_ACCOUNT,
   EVENT_GAS_CURRENT_DAY_RATES,
   EVENT_GAS_NEXT_DAY_RATES,
@@ -23,7 +24,7 @@ from ..const import (
 
 from ..api_client import ApiException, OctopusEnergyApiClient
 from ..utils import Tariff, private_rates_to_public_rates
-from . import BaseCoordinatorResult, clear_rates_empty, combine_rates, get_gas_meter_tariff, raise_rate_events, raise_rates_empty
+from . import BaseCoordinatorResult, clear_rates_empty, combine_rates, get_gas_meter_tariff, raise_rate_events, raise_rates_empty, register_refresh_coordinator
 from ..utils.repairs import safe_repair_key
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,7 +47,9 @@ async def async_refresh_gas_rates_data(
     raise_no_active_rate: Callable[[], None] = None,
     remove_no_active_rate: Callable[[], None] = None,
     raise_rates_empty: Callable[[Tariff], None] = None,
-    clear_rates_empty: Callable[[Tariff], None] = None
+    clear_rates_empty: Callable[[Tariff], None] = None,
+    *,
+    force_refresh: bool = False,
   ) -> GasRatesCoordinatorResult: 
   if (account_info is not None):
     period_from = as_utc((current - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0))
@@ -62,12 +65,12 @@ async def async_refresh_gas_rates_data(
 
     new_rates = None
     raised_exception = None
-    if (existing_rates_result is None or current >= existing_rates_result.next_refresh):
+    if (force_refresh or existing_rates_result is None or current >= existing_rates_result.next_refresh):
       adjusted_period_from = period_from
       is_new_tariff = True
       if existing_rates_result is not None and existing_rates_result.rates is not None and len(existing_rates_result.rates) > 0:
         is_new_tariff = existing_rates_result.rates[-1]["tariff_code"] != tariff.code
-        if is_new_tariff == False:
+        if is_new_tariff == False and not force_refresh:
           adjusted_period_from = existing_rates_result.rates[-1]["end"]
 
           # Rates are retrieved ahead of time, and can change after we've cached them without the tariff code changing
@@ -187,7 +190,8 @@ async def async_setup_gas_rates_coordinator(hass, account_id: str, client: Octop
       lambda: async_raise_no_active_tariff(hass, account_id, target_mprn, target_serial_number),
       lambda: async_remove_no_active_tariff(hass, target_mprn, target_serial_number),
       lambda tariff: raise_rates_empty(hass, account_id, tariff, target_mprn, target_serial_number, False),
-      lambda tariff: clear_rates_empty(hass, account_id, tariff)
+      lambda tariff: clear_rates_empty(hass, account_id, tariff),
+      force_refresh=hass.data[DOMAIN][account_id].get(DATA_FORCE_REFRESH_ALL, False),
     )
 
     return hass.data[DOMAIN][account_id][key]
@@ -203,4 +207,5 @@ async def async_setup_gas_rates_coordinator(hass, account_id: str, client: Octop
     always_update=True
   )
 
+  register_refresh_coordinator(hass, account_id, "gas_rates", coordinator, 3)
   return coordinator

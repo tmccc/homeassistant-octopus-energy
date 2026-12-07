@@ -22,7 +22,7 @@ from ..const import (
 
 from ..api_client import ApiException, OctopusEnergyApiClient
 from ..api_client.intelligent_device_settings import IntelligentDeviceSettings
-from . import BaseCoordinatorResult
+from . import BaseCoordinatorResult, register_refresh_coordinator
 
 from ..intelligent import has_intelligent_tariff, mock_intelligent_settings
 
@@ -124,3 +124,4 @@ async def async_setup_intelligent_settings_coordinator(hass, account_id: str, de
     update_interval=timedelta(seconds=COORDINATOR_REFRESH_IN_SECONDS),
     always_update=True
   )
+  register_refresh_coordinator(hass, account_id, "intelligent_settings", hass.data[DOMAIN][account_id][DATA_INTELLIGENT_SETTINGS_COORDINATOR.format(device_id)], 2)

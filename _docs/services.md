@@ -281,6 +281,16 @@ This action requires a Home Assistant administrator.
 
 Removes all cache files that the integration has stored on disk (e.g. account, tariff and intelligent device caches), forcing the affected data to be reloaded from the API. This is useful if you suspect cached data has become stale or corrupted.
 
+### octopus_energy.refresh_all_data
+
+Immediately asks Octopus for fresh data from the loaded account, meter, tariff, device and Octoplus sources, then updates the consumption and cost sensors derived from that data. This action bypasses their normal refresh timers, preserves existing data when an API request fails, and requires a Home Assistant administrator. It can be called once per minute per account.
+
+| Attribute | Optional | Description |
+| --- | --- | --- |
+| `data.account_id` | `yes` | Select one account. Leave it out to refresh every loaded Octopus account. |
+
+The optional response reports `refreshed`, `unchanged` and `failed` source counts for each account, plus the latest meter interval end when available. It also reports `dashboard_refresh_requested: true` after emitting the `octopus_energy_refresh_all` event. A trigger-based dashboard can listen for that event to update its own account queries; those dashboard updates run after the action returns.
+
 ### octopus_energy.get_electricity_meter_readings
 
 Returns one page of cumulative register readings from Octopus for the active electricity meters on a configured account. This includes any opening or customer-submitted readings Octopus returns in that page. This action requires a Home Assistant administrator. Use `response_variable` to access the result in a script or automation.

@@ -6,6 +6,16 @@ clear_all_cache_files:
   name: Clear all cache files
   description: Removes all cached data files that the integration has stored on disk (e.g. account, tariff, and intelligent device caches). This will force the affected data to be reloaded from the API.
 
+refresh_all_data:
+  name: Refresh all Octopus data
+  description: Immediately refreshes all loaded Octopus account, tariff, meter, device and Octoplus data and requests a refresh of listening dashboards. Requires a Home Assistant administrator and can be run once per minute per account. The response lists sources that refreshed, remained unchanged or failed.
+  fields:
+    account_id:
+      name: Account ID
+      description: Leave blank to refresh every loaded Octopus account.
+      selector:
+        text:
+
 get_electricity_meter_readings:
   name: Get electricity meter readings
   description: Returns a page of cumulative register readings for each active electricity meter on an account. Requires a Home Assistant administrator.
