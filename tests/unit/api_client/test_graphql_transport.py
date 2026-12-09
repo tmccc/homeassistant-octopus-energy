@@ -82,6 +82,8 @@ async def test_interrupted_graphql_body_raises_connection_error(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,body,error,message", [
   (307, PRIVATE_VALUE, RequestException, "request failed"),
+  (400, PRIVATE_VALUE, RequestException, "request failed"),
+  (400, json.dumps({"message": PRIVATE_VALUE}), RequestException, "request failed"),
   (404, PRIVATE_VALUE, RequestException, "request failed"),
   (503, PRIVATE_VALUE, ServerException, "server error"),
   (401, PRIVATE_VALUE, AuthenticationException, "authentication failed"),
@@ -118,6 +120,32 @@ async def test_graphql_keeps_genuine_provider_error_envelope(monkeypatch):
   session.post.return_value.__aenter__.return_value = response(200, json.dumps(body))
 
   assert await client.async_run_graphql_query(QUERY) == body
+
+
+@pytest.mark.asyncio
+async def test_intelligent_discovery_preserves_http_400_validation_message(monkeypatch):
+  client, session = mock_client(monkeypatch, authenticated=True)
+  message = "Cannot query field 'provider' on type 'SmartFlexDeviceInterface'."
+  body = {"errors": [{"message": message, "locations": [{"line": 4, "column": 5}]}]}
+  session.post.return_value.__aenter__.return_value = response(400, json.dumps(body))
+
+  with pytest.raises(RequestException, match="Cannot query field 'provider'"):
+    await client.async_get_intelligent_devices("A-FIXTURE0")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["kraken", "octopus"])
+async def test_graphql_http_400_validation_error_keeps_provider_envelope(monkeypatch, target):
+  client, session = mock_client(monkeypatch, authenticated=True)
+  body = {"errors": [{
+    "message": 'Cannot query field "missingField" on type "Query".',
+    "locations": [{"line": 1, "column": 9}],
+  }]}
+  session.post.return_value.__aenter__.return_value = response(400, json.dumps(body))
+
+  assert await client.async_run_graphql_query(QUERY, target=target) == body
+  origin = client._base_url if target == "kraken" else client._backend_base_url
+  assert session.post.call_args.args[0] == f"{origin}/v1/graphql/"
 
 
 @pytest.mark.asyncio
@@ -176,6 +204,7 @@ async def test_http_rejection_of_refresh_token_falls_back_to_api_key(monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,code,message", [
+  (400, "KT-CT-11334", "HTTP 400"),
   (429, None, "HTTP 429"),
   (200, "KT-CT-1199", "KT-CT-1199"),
   (200, "KT-CT-11334", "KT-CT-11334"),

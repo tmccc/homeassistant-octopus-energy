@@ -14,6 +14,7 @@ from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntries, ConfigEnt
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import device_registry as dr, entity_registry as er, frame, issue_registry as ir
+from homeassistant.helpers.storage import Store
 import pytest
 import pytest_asyncio
 
@@ -140,12 +141,15 @@ async def test_account_loads_without_intelligent_devices_when_the_api_and_cache_
   assert entry.state is ConfigEntryState.LOADED
   assert hass.data[DOMAIN][ACCOUNT][DATA_INTELLIGENT_DEVICES].devices == []
   assert hass.data[DOMAIN][ACCOUNT][DATA_CLIENT] is client
-  client.async_get_intelligent_devices.assert_awaited_once_with(ACCOUNT)
+  client.async_get_intelligent_devices.assert_awaited_once_with(ACCOUNT, known_device_ids=frozenset())
 
 
 @pytest.mark.asyncio
 async def test_first_intelligent_device_is_discovered_saved_and_reloads_once(hass, monkeypatch):
-  device = IntelligentDevice("fixture-vehicle", "TESLA", "Tesla", "Model 3", 50, None, "ELECTRIC_VEHICLES")
+  device = IntelligentDevice(
+    "fixture-vehicle", None, "Tesla", "Model 3", 50, None, "ELECTRIC_VEHICLES",
+    capabilities=frozenset({"FlexSuspendDeviceCapability"}),
+  )
   client = SimpleNamespace(
     async_get_account=AsyncMock(return_value=EMPTY_ACCOUNT),
     async_get_intelligent_devices=AsyncMock(side_effect=[[], [device]]),
@@ -173,6 +177,144 @@ async def test_first_intelligent_device_is_discovered_saved_and_reloads_once(has
   assert cached.to_dict() == device.to_dict()
   assert client.async_get_intelligent_devices.await_count == 2
   reload.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capabilities, expect_reload", [
+  ({"FlexSuspendDeviceCapability", "FlexReauthenticateDeviceCapability"}, False),
+  ({"FlexUpdatePreferencesCapability"}, True),
+])
+async def test_device_capabilities_are_cached_and_reload_only_if_controls_change(hass, monkeypatch, capabilities, expect_reload):
+  old = IntelligentDevice("fixture-vehicle", "TESLA", "Tesla", "Model 3", 50, None, "ELECTRIC_VEHICLES")
+  live = IntelligentDevice(
+    old.id, None, old.make, old.model, 50, None, old.device_type,
+    capabilities=frozenset({"FlexSuspendDeviceCapability"}),
+  )
+  refreshed = IntelligentDevice(
+    old.id, None, old.make, old.model, 50, None, old.device_type,
+    capabilities=frozenset(capabilities),
+  )
+  await octopus_energy.async_save_cached_intelligent_devices(hass, ACCOUNT, [old])
+  client = SimpleNamespace(
+    async_get_account=AsyncMock(return_value=EMPTY_ACCOUNT),
+    async_get_intelligent_devices=AsyncMock(side_effect=[[live], [refreshed]]),
+    async_close=AsyncMock(),
+  )
+  monkeypatch.setattr(octopus_energy, "OctopusEnergyApiClient", Mock(return_value=client))
+  monkeypatch.setattr(octopus_energy, "async_setup_power_up_down_coordinators", AsyncMock())
+  reload = Mock()
+  monkeypatch.setattr(hass.config_entries, "async_schedule_reload", reload)
+  entry = config_entry(hass, CONFIG_KIND_ACCOUNT, **{CONFIG_MAIN_API_KEY: "fixture-key"})
+
+  await setup_entry(hass, monkeypatch, entry)
+
+  cached, = await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT)
+  assert entry.state is ConfigEntryState.LOADED
+  client.async_get_intelligent_devices.assert_awaited_once_with(ACCOUNT, known_device_ids=frozenset({old.id}))
+  assert cached.provider == "TESLA"
+  assert cached.capabilities == {"FlexSuspendDeviceCapability"}
+
+  runtime = hass.data[DOMAIN][ACCOUNT]
+  current = runtime[DATA_INTELLIGENT_DEVICES].next_refresh + timedelta(minutes=1)
+  monkeypatch.setattr(intelligent_device, "now", lambda: current)
+  await runtime[DATA_INTELLIGENT_DEVICE_COORDINATOR].async_refresh()
+  await runtime[DATA_INTELLIGENT_DEVICE_COORDINATOR].async_refresh()
+
+  cached, = await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT)
+  assert cached.provider == "TESLA"
+  assert cached.capabilities == capabilities
+  if expect_reload:
+    reload.assert_called_once_with(entry.entry_id)
+  else:
+    reload.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reinitialise", [False, True])
+async def test_device_provider_survives_absence_from_active_roster(hass, monkeypatch, reinitialise):
+  old = IntelligentDevice("fixture-vehicle", "TESLA", "Tesla", "Model 3", 50, None, "ELECTRIC_VEHICLES")
+  live = IntelligentDevice(old.id, None, old.make, old.model, 50, None, old.device_type, capabilities=frozenset())
+  returned = IntelligentDevice(old.id, None, old.make, old.model, 50, None, old.device_type, capabilities=frozenset())
+  await octopus_energy.async_save_cached_intelligent_devices(hass, ACCOUNT, [old])
+  client = SimpleNamespace(
+    async_get_account=AsyncMock(return_value=EMPTY_ACCOUNT),
+    async_get_intelligent_devices=AsyncMock(side_effect=[[live], [], [returned]]),
+    async_close=AsyncMock(),
+  )
+  monkeypatch.setattr(octopus_energy, "OctopusEnergyApiClient", Mock(return_value=client))
+  monkeypatch.setattr(octopus_energy, "async_setup_power_up_down_coordinators", AsyncMock())
+  entry = config_entry(hass, CONFIG_KIND_ACCOUNT, **{CONFIG_MAIN_API_KEY: "fixture-key"})
+  await setup_entry(hass, monkeypatch, entry)
+  runtime = hass.data[DOMAIN][ACCOUNT]
+  coordinator = runtime[DATA_INTELLIGENT_DEVICE_COORDINATOR]
+
+  current = runtime[DATA_INTELLIGENT_DEVICES].next_refresh + timedelta(minutes=1)
+  monkeypatch.setattr(intelligent_device, "now", lambda: current)
+  await coordinator.async_refresh()
+
+  assert runtime[DATA_INTELLIGENT_DEVICES].devices == []
+  assert await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT) == []
+  current = runtime[DATA_INTELLIGENT_DEVICES].next_refresh + timedelta(minutes=1)
+  if reinitialise:
+    await octopus_energy.async_register_intelligent_devices(hass, dict(entry.data), current, ACCOUNT, False)
+  else:
+    await coordinator.async_refresh()
+
+  assert returned.provider == "TESLA"
+  assert runtime[DATA_INTELLIGENT_DEVICES].devices == [returned]
+  cached, = await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT)
+  assert cached.provider == "TESLA"
+  assert client.async_get_intelligent_devices.await_args.kwargs["known_device_ids"] == {old.id}
+
+
+@pytest.mark.asyncio
+async def test_failed_provider_migration_preserves_previous_roster_on_disk(hass, monkeypatch):
+  old = IntelligentDevice("fixture-vehicle", "TESLA", "Tesla", "Model 3", 50, None, "ELECTRIC_VEHICLES")
+  await octopus_energy.async_save_cached_intelligent_devices(hass, ACCOUNT, [old])
+  save = Store.async_save
+
+  async def omit_provider_write(store, data):
+    if not store.key.endswith("_intelligent_device_providers"):
+      await save(store, data)
+
+  monkeypatch.setattr(Store, "async_save", omit_provider_write)
+  client = SimpleNamespace(
+    async_get_account=AsyncMock(return_value=EMPTY_ACCOUNT),
+    async_get_intelligent_devices=AsyncMock(return_value=[]),
+    async_close=AsyncMock(),
+  )
+  monkeypatch.setattr(octopus_energy, "OctopusEnergyApiClient", Mock(return_value=client))
+  monkeypatch.setattr(octopus_energy, "async_setup_power_up_down_coordinators", AsyncMock())
+  entry = config_entry(hass, CONFIG_KIND_ACCOUNT, **{CONFIG_MAIN_API_KEY: "fixture-key"})
+
+  await setup_entry(hass, monkeypatch, entry)
+
+  assert hass.data[DOMAIN][ACCOUNT][DATA_INTELLIGENT_DEVICES].devices == []
+  cached, = await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT)
+  assert cached.id == old.id
+  assert cached.provider == old.provider
+
+  # The first write failed, but a later successful poll can finish migration
+  # before replacing the stale active roster with the current empty one.
+  monkeypatch.setattr(Store, "async_save", save)
+  runtime = hass.data[DOMAIN][ACCOUNT]
+  coordinator = runtime[DATA_INTELLIGENT_DEVICE_COORDINATOR]
+  current = runtime[DATA_INTELLIGENT_DEVICES].next_refresh + timedelta(minutes=1)
+  monkeypatch.setattr(intelligent_device, "now", lambda: current)
+  await coordinator.async_refresh()
+
+  assert runtime[DATA_INTELLIGENT_DEVICES].devices == []
+  assert await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT) == []
+  provider_store = Store(hass, 1, f"octopus_energy.{ACCOUNT}_intelligent_device_providers")
+  assert await provider_store.async_load() == {old.id: old.provider}
+
+  returned = IntelligentDevice(old.id, None, old.make, old.model, 50, None, old.device_type)
+  client.async_get_intelligent_devices.return_value = [returned]
+  current = runtime[DATA_INTELLIGENT_DEVICES].next_refresh + timedelta(minutes=1)
+  await coordinator.async_refresh()
+
+  assert returned.provider == old.provider
+  assert runtime[DATA_INTELLIGENT_DEVICES].devices == [returned]
 
 
 @pytest.mark.asyncio

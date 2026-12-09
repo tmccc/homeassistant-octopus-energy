@@ -33,7 +33,7 @@ from .coordinators.intelligent_settings import async_setup_intelligent_settings_
 from .coordinators.electricity_rates import async_setup_electricity_rates_coordinator
 from .coordinators.power_up_down_sessions import async_setup_power_up_down_coordinators
 from .statistics import get_statistic_ids_to_remove
-from .intelligent import get_intelligent_features, mock_intelligent_devices
+from .intelligent import get_device_intelligent_features, mock_intelligent_devices
 from .coordinators.heat_pump_configuration_and_status import HeatPumpCoordinatorResult, async_setup_heat_pump_coordinator
 from .config.tariff_comparison import async_migrate_tariff_comparison_config
 
@@ -47,7 +47,12 @@ from .utils.debug_overrides import async_get_account_debug_override, async_get_m
 from .utils.error import api_exception_to_string
 from .storage.account import async_load_cached_account, async_save_cached_account
 from .storage.clear_cache import clear_cache_files
-from .storage.intelligent_device import async_load_cached_intelligent_devices, async_save_cached_intelligent_devices
+from .storage.intelligent_device import (
+  async_load_cached_intelligent_devices,
+  async_remember_intelligent_device_providers,
+  async_save_cached_intelligent_devices,
+  preserve_cached_intelligent_device_metadata,
+)
 from .storage.intelligent_dispatches import async_load_cached_intelligent_dispatches
 from .storage.intelligent_dispatches_history import IntelligentDispatchesHistory, async_load_cached_intelligent_dispatches_history
 from .api_client.intelligent_dispatches import IntelligentDispatches
@@ -247,18 +252,29 @@ async def async_setup_entry(hass, entry):
 
     device_coordinator = account_data.get(DATA_INTELLIGENT_DEVICE_COORDINATOR)
     if device_coordinator is not None:
-      reload_pending = bool(account_data[DATA_INTELLIGENT_DEVICES].devices)
+      configured_device_features = {
+        device.id: get_device_intelligent_features(device)
+        for device in account_data[DATA_INTELLIGENT_DEVICES].devices
+      }
+      reload_pending = False
 
-      def async_discover_first_intelligent_device():
+      def async_update_intelligent_device_entities():
         nonlocal reload_pending
         result = device_coordinator.data
-        if (not reload_pending and entry.state is ConfigEntryState.LOADED and
-            result is not None and result.last_error is None and result.devices):
-          # Platforms create Intelligent entities during entry setup.
+        if (reload_pending or entry.state is not ConfigEntryState.LOADED
+            or result is None or result.last_error is not None or not result.devices):
+          return
+
+        if not configured_device_features or any(
+          device.id in configured_device_features
+          and get_device_intelligent_features(device) != configured_device_features[device.id]
+          for device in result.devices
+        ):
+          # Platforms create capability-dependent entities during entry setup.
           reload_pending = True
           hass.config_entries.async_schedule_reload(entry.entry_id)
 
-      entry.async_on_unload(device_coordinator.async_add_listener(async_discover_first_intelligent_device))
+      entry.async_on_unload(device_coordinator.async_add_listener(async_update_intelligent_device_entities))
 
     # If the main account has been reloaded, then reload all other entries to make sure they're referencing
     # the correct references (e.g. rate coordinators)
@@ -825,6 +841,8 @@ async def async_setup(hass, config):
 async def async_register_intelligent_devices(hass, config: dict, now: datetime, account_id: str, should_mock_intelligent_data: bool):
   intelligent_manual_service_enabled = True
   device_error = None
+  known_providers = {}
+  provider_metadata_saved = True
   client: OctopusEnergyApiClient = hass.data[DOMAIN][account_id][DATA_CLIENT]
 
   if should_mock_intelligent_data:
@@ -833,13 +851,20 @@ async def async_register_intelligent_devices(hass, config: dict, now: datetime, 
     if intelligent_devices is None or len(intelligent_devices) < 1:
       intelligent_devices = mock_intelligent_devices()
   else:
+    cached_devices = await async_load_cached_intelligent_devices(hass, account_id)
+    known_providers, provider_metadata_saved = await async_remember_intelligent_device_providers(
+      hass, account_id, cached_devices,
+    )
+    known_device_ids = frozenset(known_providers) | frozenset(device.id for device in (cached_devices or []))
     try:
-      intelligent_devices = await client.async_get_intelligent_devices(account_id)
+      intelligent_devices = await client.async_get_intelligent_devices(
+        account_id, known_device_ids=known_device_ids,
+      )
+      preserve_cached_intelligent_device_metadata(intelligent_devices, cached_devices, known_providers)
     except Exception as e:
       if isinstance(e, ApiException) == False:
         raise
 
-      cached_devices = await async_load_cached_intelligent_devices(hass, account_id)
       if cached_devices is not None:
         _LOGGER.warning(f"Using cached intelligent device information for {account_id} during startup. This data will be updated automatically when available.")
       intelligent_devices = cached_devices or []
@@ -856,10 +881,13 @@ async def async_register_intelligent_devices(hass, config: dict, now: datetime, 
       config[CONFIG_MAIN_INTELLIGENT_SETTINGS][CONFIG_MAIN_INTELLIGENT_MANUAL_DISPATCHES] == False):
     intelligent_manual_service_enabled = False
 
-  if device_error is None and not should_mock_intelligent_data:
+  if device_error is None and not should_mock_intelligent_data and provider_metadata_saved:
     await async_save_cached_intelligent_devices(hass, account_id, intelligent_devices)
 
-  await async_setup_intelligent_devices_coordinator(hass, account_id, intelligent_devices, should_mock_intelligent_data)
+  await async_setup_intelligent_devices_coordinator(
+    hass, account_id, intelligent_devices, should_mock_intelligent_data,
+    known_providers=known_providers, provider_metadata_saved=provider_metadata_saved,
+  )
 
   for intelligent_device in intelligent_devices:
     # An older account-wide cache does not identify the device it belongs to.
@@ -880,10 +908,11 @@ async def async_register_intelligent_devices(hass, config: dict, now: datetime, 
     else:
       hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DISPATCHES][intelligent_device.id] = None
 
-    intelligent_features = get_intelligent_features(intelligent_device.provider)  if intelligent_device is not None else None
+    intelligent_features = get_device_intelligent_features(intelligent_device) if intelligent_device is not None else None
     if intelligent_features is not None:
       # Delete legacy issue
-      ir.async_delete_issue(hass, DOMAIN, REPAIR_UNKNOWN_INTELLIGENT_PROVIDER.format(intelligent_device.provider))
+      if intelligent_device.provider is not None:
+        ir.async_delete_issue(hass, DOMAIN, REPAIR_UNKNOWN_INTELLIGENT_PROVIDER.format(intelligent_device.provider))
       if intelligent_features.is_default_features == True:
         ir.async_create_issue(
           hass,

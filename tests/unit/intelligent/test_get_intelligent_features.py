@@ -1,6 +1,20 @@
 import pytest
 
-from custom_components.octopus_energy.intelligent import get_intelligent_features
+from custom_components.octopus_energy.api_client.intelligent_device import IntelligentDevice
+from custom_components.octopus_energy.intelligent import get_device_intelligent_features, get_intelligent_features
+
+
+@pytest.mark.parametrize("provider,capabilities,expect_plans", [
+  ("TESLA", frozenset(), True),
+  ("OHME", frozenset({"FlexUpdatePreferencesCapability"}), False),
+])
+def test_advertised_controls_do_not_override_known_provider_dispatch_handling(provider, capabilities, expect_plans):
+  device = IntelligentDevice("fixture", provider, None, None, None, None, "ELECTRIC_VEHICLES", capabilities=capabilities)
+
+  features = get_device_intelligent_features(device)
+
+  assert features.planned_dispatches_supported is expect_plans
+  assert features.charge_limit_supported == ("FlexUpdatePreferencesCapability" in capabilities)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider,expected_bump_charge_supported,expected_charge_limit_supported,expected_planned_dispatches_supported,expected_ready_time_supported,expected_smart_charge_supported,expected_default_features,expected_current_state_supported",[

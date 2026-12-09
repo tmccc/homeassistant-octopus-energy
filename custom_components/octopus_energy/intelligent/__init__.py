@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass
 from datetime import (datetime, timedelta, time)
 import re
 
@@ -437,22 +438,15 @@ def get_current_and_next_dispatching_periods(current: datetime, applicable_dispa
   
   return (current_dispatch, next_dispatch)
 
+@dataclass(frozen=True)
 class IntelligentFeatures:
-  def __init__(self,
-               is_default_features: bool,
-               bump_charge_supported: bool,
-               charge_limit_supported: bool,
-               planned_dispatches_supported: bool,
-               ready_time_supported: bool,
-               smart_charge_supported: bool,
-               current_state_supported: bool):
-    self.is_default_features = is_default_features
-    self.bump_charge_supported = bump_charge_supported
-    self.charge_limit_supported = charge_limit_supported
-    self.planned_dispatches_supported = planned_dispatches_supported
-    self.ready_time_supported = ready_time_supported
-    self.smart_charge_supported = smart_charge_supported
-    self.current_state_supported = current_state_supported
+  is_default_features: bool
+  bump_charge_supported: bool
+  charge_limit_supported: bool
+  planned_dispatches_supported: bool
+  ready_time_supported: bool
+  smart_charge_supported: bool
+  current_state_supported: bool
 
 FULLY_SUPPORTED_INTELLIGENT_PROVIDERS = [
   "DAIKIN",
@@ -477,6 +471,33 @@ FULLY_SUPPORTED_INTELLIGENT_PROVIDERS = [
   "OCTOPUS_ENERGY",
   "VOLKSWAGEN"
 ]
+
+def get_device_intelligent_features(device: IntelligentDevice) -> IntelligentFeatures:
+  capabilities = device.capabilities
+  legacy = get_intelligent_features(device.provider) if device.provider is not None else None
+  if capabilities is None and legacy is not None:
+    # Older cached devices predate the capability response.
+    return legacy
+
+  capabilities = capabilities or frozenset()
+  preference_updates = "FlexUpdatePreferencesCapability" in capabilities
+  smart_charge = "FlexSuspendDeviceCapability" in capabilities
+  bump_charge = {"FlexTriggerBoostChargeCapability", "FlexCancelBoostChargeCapability"} <= capabilities
+  # Kraken advertises controls, not dispatch support. Preserve established
+  # plan handling for known devices; for new devices use Octopus-managed controls.
+  planned_dispatches = (
+    legacy.planned_dispatches_supported if legacy is not None and not legacy.is_default_features
+    else preference_updates or smart_charge or bump_charge
+  )
+  return IntelligentFeatures(
+    is_default_features=False,
+    bump_charge_supported=bump_charge,
+    charge_limit_supported=preference_updates,
+    planned_dispatches_supported=planned_dispatches,
+    ready_time_supported=preference_updates,
+    smart_charge_supported=smart_charge,
+    current_state_supported=True,
+  )
 
 def get_intelligent_features(provider: str) -> IntelligentFeatures:
   normalised_provider = provider.upper() if provider is not None else None

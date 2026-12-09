@@ -4,7 +4,7 @@ from homeassistant.helpers import issue_registry as ir
 
 from .intelligent.target_time import OctopusEnergyIntelligentTargetTime
 from .api_client import OctopusEnergyApiClient
-from .intelligent import get_intelligent_features
+from .intelligent import get_device_intelligent_features
 from .api_client.intelligent_device import IntelligentDevice
 from .coordinators.intelligent_device import IntelligentDeviceCoordinatorResult
 
@@ -43,7 +43,7 @@ async def async_setup_intelligent_sensors(hass, config, async_add_entities):
   intelligent_devices: list[IntelligentDevice] = intelligent_result.devices if intelligent_result is not None else []
 
   for intelligent_device in intelligent_devices:
-    intelligent_features = get_intelligent_features(intelligent_device.provider)
+    intelligent_features = get_device_intelligent_features(intelligent_device)
     settings_coordinator = hass.data[DOMAIN][account_id][DATA_INTELLIGENT_SETTINGS_COORDINATOR.format(intelligent_device.id)]
 
     if intelligent_features.ready_time_supported:

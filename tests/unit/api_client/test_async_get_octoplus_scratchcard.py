@@ -8,7 +8,7 @@ from custom_components.octopus_energy.api_client import (
   RequestException,
   TimeoutException,
   integration_context_header,
-  octoplus_scratchcard_query,
+  backend_octoplus_scratchcard_query,
 )
 from custom_components.octopus_energy.api_client.scratchcard import (
   OctoplusScratchcard,
@@ -74,7 +74,7 @@ async def test_authenticated_scratchcard_query(active_session, scratchcard, expe
   session.post.assert_called_once_with(
     "https://api.backend.octopus.energy/v1/graphql/",
     json={
-      "query": octoplus_scratchcard_query,
+      "query": backend_octoplus_scratchcard_query,
       "variables": {"accountNumber": "A-12345678"},
     },
     headers={"Authorization": "test-token", integration_context_header: "octoplus-scratchcard"},

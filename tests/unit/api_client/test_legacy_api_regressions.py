@@ -96,18 +96,22 @@ def test_property_mapping_only_includes_current_occupancies_once(monkeypatch):
   assert client.map_properties(properties) == ["current", "open"]
 
 
-def test_intelligent_device_query_works_without_retired_catalog_fields():
+def test_intelligent_device_query_works_without_deprecated_device_fields():
   schema = build_schema("""
     scalar Decimal
     type Query { devices(accountNumber: String!): [SmartFlexDeviceInterface!] }
-    interface SmartFlexDeviceInterface { id: ID!, provider: String!, deviceType: String!, status: DeviceStatus! }
-    type DeviceStatus { current: String! }
+    interface SmartFlexDeviceInterface {
+      id: ID!, deviceType: String!, status: DeviceStatus!, capabilities: [FlexDeviceCapabilityInterface!]
+    }
+    type DeviceStatus { currentState: String! }
+    interface FlexDeviceCapabilityInterface { capabilitySupport: FlexCapabilitySupportInterface! }
+    interface FlexCapabilitySupportInterface { supportType: String! }
     type SmartFlexVehicle implements SmartFlexDeviceInterface {
-      id: ID!, provider: String!, deviceType: String!, status: DeviceStatus!
+      id: ID!, deviceType: String!, status: DeviceStatus!, capabilities: [FlexDeviceCapabilityInterface!]
       make: String, model: String, vehicleBatterySize: Decimal
     }
     type SmartFlexChargePoint implements SmartFlexDeviceInterface {
-      id: ID!, provider: String!, deviceType: String!, status: DeviceStatus!
+      id: ID!, deviceType: String!, status: DeviceStatus!, capabilities: [FlexDeviceCapabilityInterface!]
       make: String, model: String, chargePointPowerOutput: Decimal
     }
   """)
@@ -117,19 +121,54 @@ def test_intelligent_device_query_works_without_retired_catalog_fields():
 @pytest.mark.asyncio
 async def test_intelligent_device_uses_direct_capacity_and_charging_power(monkeypatch):
   client, session = mock_client(monkeypatch, authenticated=True)
-  common = {"provider": "FIXTURE", "make": "Fixture", "model": "Test", "deviceType": "ELECTRIC_VEHICLES", "status": {"current": "LIVE"}}
+  common = {
+    "make": "Fixture", "model": "Test", "deviceType": "ELECTRIC_VEHICLES",
+    "status": {"currentState": "SMART_CONTROL_IN_PROGRESS"},
+    "capabilities": [
+      {"__typename": "FlexSuspendDeviceCapability", "capabilitySupport": {"supportType": "FLEX_SERVICE"}},
+      {"__typename": "FlexUpdatePreferencesCapability", "capabilitySupport": {"supportType": "THIRD_PARTY_SERVICE"}},
+    ],
+  }
   devices = [
     {**common, "id": "vehicle", "__typename": "SmartFlexVehicle", "vehicleBatterySize": "74.25"},
     {**common, "id": "charger", "__typename": "SmartFlexChargePoint", "chargePointPowerOutput": "7.4"},
-    {**common, "id": "unknown", "__typename": "SmartFlexVehicle", "vehicleBatterySize": None},
-    {**common, "id": "offline", "__typename": "SmartFlexVehicle", "status": {"current": "RETIRED"}},
+    {**common, "id": "unknown", "__typename": "SmartFlexVehicle", "vehicleBatterySize": None, "capabilities": None},
   ]
   session.post.return_value.__aenter__.return_value = response(200, json.dumps({"data": {"devices": devices}}))
 
   vehicle, charger, unknown = await client.async_get_intelligent_devices("A-FIXTURE0")
   assert (vehicle.id, vehicle.vehicleBatterySizeInKwh, vehicle.chargePointPowerInKw) == ("vehicle", 74.25, None)
+  assert vehicle.provider is None
+  assert vehicle.capabilities == {"FlexSuspendDeviceCapability"}
   assert (charger.id, charger.vehicleBatterySizeInKwh, charger.chargePointPowerInKw) == ("charger", None, 7.4)
-  assert (unknown.id, unknown.vehicleBatterySizeInKwh) == ("unknown", None)
+  assert (unknown.id, unknown.vehicleBatterySizeInKwh, unknown.capabilities) == ("unknown", None, None)
+
+
+@pytest.mark.asyncio
+async def test_intelligent_device_discovery_keeps_registered_vehicles_during_temporary_states(monkeypatch):
+  client, session = mock_client(monkeypatch, authenticated=True)
+  registered = [
+    "SETUP_COMPLETE", "SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS", "BOOSTING",
+    "SMART_CONTROL_OFF", "SMART_CONTROL_NOT_AVAILABLE", "LOST_CONNECTION",
+  ]
+  unregistered = ["AUTHENTICATION_PENDING", "TEST_CHARGE_IN_PROGRESS", "PENDING_RETIREMENT", "RETIRED"]
+  devices = [
+    {
+      "id": state, "__typename": "SmartFlexVehicle", "deviceType": "ELECTRIC_VEHICLES",
+      "status": {"currentState": state}, "capabilities": [],
+    }
+    for state in registered + unregistered
+  ]
+  session.post.return_value.__aenter__.return_value = response(200, json.dumps({"data": {"devices": devices}}))
+
+  result = await client.async_get_intelligent_devices("A-FIXTURE0")
+
+  assert [device.id for device in result] == registered
+
+  result = await client.async_get_intelligent_devices(
+    "A-FIXTURE0", known_device_ids=frozenset({"AUTHENTICATION_PENDING", "PENDING_RETIREMENT", "RETIRED"}),
+  )
+  assert [device.id for device in result] == registered + ["AUTHENTICATION_PENDING"]
 
 
 @pytest.mark.asyncio

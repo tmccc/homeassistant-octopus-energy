@@ -225,10 +225,15 @@ intelligent_dispatches_query = '''query {{
 intelligent_device_query = '''query IntelligentDevices($accountNumber: String!) {
   devices(accountNumber: $accountNumber) {
     id
-    provider
     deviceType
     status {
-      current
+      currentState
+    }
+    capabilities {
+      __typename
+      capabilitySupport {
+        supportType
+      }
     }
     __typename
     ... on SmartFlexVehicle {
@@ -243,6 +248,22 @@ intelligent_device_query = '''query IntelligentDevices($accountNumber: String!) 
     }
   }
 }'''
+
+# Include registered devices even while smart charging is disabled or unavailable.
+REGISTERED_SMARTFLEX_STATES = frozenset({
+  "SETUP_COMPLETE",
+  "SMART_CONTROL_CAPABLE",
+  "SMART_CONTROL_IN_PROGRESS",
+  "BOOSTING",
+  "SMART_CONTROL_OFF",
+  "SMART_CONTROL_NOT_AVAILABLE",
+  "LOST_CONNECTION",
+})
+SMARTFLEX_AUTH_STATES = frozenset({
+  "AUTHENTICATION_PENDING",
+  "AUTHENTICATION_FAILED",
+  "AUTHENTICATION_COMPLETE",
+})
 
 intelligent_settings_query = '''query {{
   devices(accountNumber: "{account_id}", deviceId: "{device_id}") {{
@@ -333,7 +354,7 @@ octoplus_points_query = '''query octoplus_points {
   }
 }'''
 
-octoplus_scratchcard_query = '''query getActiveScratchcardDataV1($accountNumber: String!) {
+backend_octoplus_scratchcard_query = '''query getActiveScratchcardDataV1($accountNumber: String!) {
   octoplusActiveScratchcardData(accountNumber: $accountNumber) {
     activeSession {
       startsAt
@@ -1541,7 +1562,7 @@ class OctopusEnergyApiClient:
       request_context = "octoplus-scratchcard"
       url = f'{self._backend_base_url}/v1/graphql/'
       payload = {
-        "query": octoplus_scratchcard_query,
+        "query": backend_octoplus_scratchcard_query,
         "variables": {"accountNumber": account_id},
       }
       headers = { "Authorization": f"{self._graphql_token}", integration_context_header: request_context }
@@ -2308,8 +2329,10 @@ class OctopusEnergyApiClient:
       _LOGGER.warning(f'Failed to connect. Timeout of {self._timeout} exceeded.')
       raise TimeoutException()
 
-  async def async_get_intelligent_devices(self, account_id: str) -> list[IntelligentDevice]:
-    """Get live intelligent vehicles and chargers with their device-specific properties."""
+  async def async_get_intelligent_devices(
+    self, account_id: str, *, known_device_ids: frozenset[str] = frozenset(),
+  ) -> list[IntelligentDevice]:
+    """Get registered intelligent vehicles and chargers with their device properties."""
     await self.async_refresh_token()
     payload = {"query": intelligent_device_query, "variables": {"accountNumber": account_id}}
     headers = {"Authorization": f"JWT {self._graphql_token}", integration_context_header: "get-intelligent-device"}
@@ -2321,21 +2344,40 @@ class OctopusEnergyApiClient:
 
     result = []
     for device in self.__nullable_graphql_objects(data.get("devices"), invalid):
-      status = device.get("status")
-      if device.get("deviceType") != "ELECTRIC_VEHICLES" or not isinstance(status, dict) or status.get("current") != "LIVE":
+      if device.get("deviceType") != "ELECTRIC_VEHICLES":
         continue
       device_type = device.get("__typename")
       if device_type not in ("SmartFlexVehicle", "SmartFlexChargePoint"):
+        continue
+      device_id = device.get("id")
+      status = device.get("status")
+      state = status.get("currentState") if isinstance(status, dict) else None
+      if not isinstance(device_id, str):
+        raise RequestException(invalid, [])
+      if not isinstance(state, str):
+        _LOGGER.debug("Skipping an Intelligent Octopus device without a reported state")
+        continue
+      if state not in REGISTERED_SMARTFLEX_STATES and not (
+        state in SMARTFLEX_AUTH_STATES and device_id in known_device_ids
+      ):
+        _LOGGER.debug("Skipping an Intelligent Octopus device in state %s", state)
         continue
       is_charger = device_type == "SmartFlexChargePoint"
       battery_size = None if is_charger else device.get("vehicleBatterySize")
       charge_power = device.get("chargePointPowerOutput") if is_charger else None
       try:
+        # Third party capabilities are managed by the provider's own app.
+        raw_capabilities = device["capabilities"]
+        capabilities = None if raw_capabilities is None else frozenset(
+          capability["__typename"] for capability in self.__nullable_graphql_objects(raw_capabilities, invalid)
+          if capability["capabilitySupport"]["supportType"] == "FLEX_SERVICE"
+        )
         result.append(IntelligentDevice(
-          device["id"], device["provider"], device.get("make"), device.get("model"),
+          device_id, None, device.get("make"), device.get("model"),
           float(battery_size) if battery_size is not None else None,
           float(charge_power) if charge_power is not None else None,
           INTELLIGENT_DEVICE_KIND_ELECTRIC_VEHICLE_CHARGERS if is_charger else device["deviceType"],
+          capabilities=capabilities,
         ))
       except (KeyError, TypeError, ValueError):
         raise RequestException(invalid, []) from None
@@ -2503,13 +2545,24 @@ class OctopusEnergyApiClient:
       raise PermissionException(f"Upstream API denied permission (HTTP {status})", [])
     if status == 404 and not_found_is_empty:
       return None
-    if not 200 <= status < 300:
+    graphql_validation_error = (
+      status == 400 and is_octopus and address.path.rstrip("/").endswith("/graphql")
+      and not redact_errors
+    )
+    if not 200 <= status < 300 and not graphql_validation_error:
       raise RequestException(f"Octopus Energy API request failed (HTTP {status})", [])
 
     try:
       data = json.loads(await response.text())
     except (ValueError, RecursionError):
+      if graphql_validation_error:
+        raise RequestException(f"Octopus Energy API request failed (HTTP {status})", []) from None
       raise RequestException("Octopus Energy API returned invalid JSON", []) from None
+
+    if graphql_validation_error and (
+      not isinstance(data, dict) or not isinstance(data.get("errors"), list) or not data["errors"]
+    ):
+      raise RequestException(f"Octopus Energy API request failed (HTTP {status})", [])
 
     if is_octopus and address.path.rstrip("/").endswith("/graphql") and isinstance(data, dict):
       if _graphql_error_codes(data) & _TOKEN_EXPIRATION_ERROR_CODES:
