@@ -145,7 +145,10 @@ async def test_account_loads_without_intelligent_devices_when_the_api_and_cache_
 
 @pytest.mark.asyncio
 async def test_first_intelligent_device_is_discovered_saved_and_reloads_once(hass, monkeypatch):
-  device = IntelligentDevice("fixture-vehicle", "TESLA", "Tesla", "Model 3", 50, None, "ELECTRIC_VEHICLES")
+  device = IntelligentDevice(
+    "fixture-vehicle", None, "Tesla", "Model 3", 50, None, "ELECTRIC_VEHICLES",
+    capabilities=frozenset({"FlexSuspendDeviceCapability"}),
+  )
   client = SimpleNamespace(
     async_get_account=AsyncMock(return_value=EMPTY_ACCOUNT),
     async_get_intelligent_devices=AsyncMock(side_effect=[[], [device]]),
@@ -173,6 +176,55 @@ async def test_first_intelligent_device_is_discovered_saved_and_reloads_once(has
   assert cached.to_dict() == device.to_dict()
   assert client.async_get_intelligent_devices.await_count == 2
   reload.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capabilities, expect_reload", [
+  ({"FlexSuspendDeviceCapability", "FlexReauthenticateDeviceCapability"}, False),
+  ({"FlexUpdatePreferencesCapability"}, True),
+])
+async def test_device_capabilities_are_cached_and_reload_only_if_controls_change(hass, monkeypatch, capabilities, expect_reload):
+  old = IntelligentDevice("fixture-vehicle", "TESLA", "Tesla", "Model 3", 50, None, "ELECTRIC_VEHICLES")
+  live = IntelligentDevice(
+    old.id, None, old.make, old.model, 50, None, old.device_type,
+    capabilities=frozenset({"FlexSuspendDeviceCapability"}),
+  )
+  refreshed = IntelligentDevice(
+    old.id, None, old.make, old.model, 50, None, old.device_type,
+    capabilities=frozenset(capabilities),
+  )
+  await octopus_energy.async_save_cached_intelligent_devices(hass, ACCOUNT, [old])
+  client = SimpleNamespace(
+    async_get_account=AsyncMock(return_value=EMPTY_ACCOUNT),
+    async_get_intelligent_devices=AsyncMock(side_effect=[[live], [refreshed]]),
+    async_close=AsyncMock(),
+  )
+  monkeypatch.setattr(octopus_energy, "OctopusEnergyApiClient", Mock(return_value=client))
+  monkeypatch.setattr(octopus_energy, "async_setup_power_up_down_coordinators", AsyncMock())
+  reload = Mock()
+  monkeypatch.setattr(hass.config_entries, "async_schedule_reload", reload)
+  entry = config_entry(hass, CONFIG_KIND_ACCOUNT, **{CONFIG_MAIN_API_KEY: "fixture-key"})
+
+  await setup_entry(hass, monkeypatch, entry)
+
+  cached, = await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT)
+  assert entry.state is ConfigEntryState.LOADED
+  assert cached.provider == "TESLA"
+  assert cached.capabilities == {"FlexSuspendDeviceCapability"}
+
+  runtime = hass.data[DOMAIN][ACCOUNT]
+  current = runtime[DATA_INTELLIGENT_DEVICES].next_refresh + timedelta(minutes=1)
+  monkeypatch.setattr(intelligent_device, "now", lambda: current)
+  await runtime[DATA_INTELLIGENT_DEVICE_COORDINATOR].async_refresh()
+  await runtime[DATA_INTELLIGENT_DEVICE_COORDINATOR].async_refresh()
+
+  cached, = await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT)
+  assert cached.provider == "TESLA"
+  assert cached.capabilities == capabilities
+  if expect_reload:
+    reload.assert_called_once_with(entry.entry_id)
+  else:
+    reload.assert_not_called()
 
 
 @pytest.mark.asyncio

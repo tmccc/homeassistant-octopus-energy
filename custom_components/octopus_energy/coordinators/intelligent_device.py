@@ -26,7 +26,7 @@ from ..api_client import ApiException, OctopusEnergyApiClient
 from . import BaseCoordinatorResult, register_refresh_coordinator
 from ..api_client.intelligent_device import IntelligentDevice
 from ..intelligent import mock_intelligent_devices
-from ..storage.intelligent_device import async_save_cached_intelligent_devices
+from ..storage.intelligent_device import async_save_cached_intelligent_devices, preserve_cached_intelligent_device_metadata
 from ..utils.repairs import safe_repair_key
 
 _LOGGER = logging.getLogger(__name__)
@@ -58,6 +58,7 @@ async def async_refresh_devices(
         devices = mock_intelligent_devices()
       else:
         devices = await client.async_get_intelligent_devices(account_id)
+        preserve_cached_intelligent_device_metadata(devices, previous_request.devices)
 
       # Check if new devices have been added
       for device in devices:

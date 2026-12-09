@@ -17,6 +17,7 @@ import pytest_asyncio
 
 from custom_components.octopus_energy import async_setup
 from custom_components.octopus_energy.api_client import ConnectionException
+from custom_components.octopus_energy.api_client.intelligent_dispatches import IntelligentDispatches
 from custom_components.octopus_energy.const import (
   CONFIG_ACCOUNT_ID,
   CONFIG_KIND,
@@ -37,11 +38,16 @@ from custom_components.octopus_energy.coordinators.gas_rates import (
   GasRatesCoordinatorResult,
   async_refresh_gas_rates_data,
 )
+from custom_components.octopus_energy.coordinators.intelligent_dispatches import (
+  IntelligentDispatchesCoordinatorResult,
+  async_retrieve_intelligent_dispatches,
+)
 from custom_components.octopus_energy.coordinators.previous_consumption_and_rates import (
   PreviousConsumptionCoordinatorResult,
   async_fetch_consumption_and_rates,
 )
 from custom_components.octopus_energy.refresh_all import async_refresh_all_account_data
+from custom_components.octopus_energy.storage.intelligent_dispatches_history import IntelligentDispatchesHistory
 from custom_components.octopus_energy.utils import Tariff
 from unit import create_rate_data
 
@@ -74,6 +80,54 @@ class DummyCoordinator:
     self.calls += 1
     if self.data.next_refresh <= datetime.now(timezone.utc):
       self.data = self.replacement or SimpleNamespace(last_error=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+  ("prior_error", "request_count", "expected_status"),
+  [
+    (None, 1, "unchanged"),
+    (RuntimeError("upstream failed"), 1, "failed"),
+    (None, 20, "failed"),
+  ],
+)
+async def test_refresh_all_reports_recent_dispatches_without_hiding_errors(
+    prior_error, request_count, expected_status):
+  checked_at = datetime.now(timezone.utc)
+  previous = IntelligentDispatchesCoordinatorResult(
+    checked_at - timedelta(seconds=1),
+    1,
+    IntelligentDispatches("SMART_CONTROL_IN_PROGRESS", [], []),
+    IntelligentDispatchesHistory([]),
+    request_count,
+    checked_at,
+    last_error=prior_error,
+  )
+  original_due = previous.next_refresh
+  client = Mock(async_get_intelligent_dispatches=AsyncMock())
+
+  class DispatchCoordinator:
+    data = previous
+
+    async def refresh_dispatches(self):
+      self.data = await async_retrieve_intelligent_dispatches(
+        datetime.now(timezone.utc), client, {"id": "A-ONE"}, None,
+        self.data, False, True, True,
+      )
+
+  coordinator = DispatchCoordinator()
+  account_data = {
+    DATA_REFRESH_COORDINATORS: [(2, "intelligent_dispatches", coordinator)],
+  }
+
+  # A prior manual request can already have hit the same cooldown.
+  for _ in range(2):
+    result = await async_refresh_all_account_data(account_data)
+    assert result["results"] == [{"category": "intelligent_dispatches", "status": expected_status}]
+    assert result["counts"]["failed"] == (expected_status == "failed")
+  assert coordinator.data.last_error is not None
+  assert previous.next_refresh == original_due
+  client.async_get_intelligent_dispatches.assert_not_awaited()
 
 
 def account_entry(account_id):

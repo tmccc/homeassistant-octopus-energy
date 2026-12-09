@@ -9,13 +9,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  issues: write
+
 env:
-  OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
   check:
-    if: ${{ github.event_name != 'schedule' || github.repository_owner == 'BottlecapDave' }}
+    if: ${{ github.repository == 'tmccc/homeassistant-octopus-energy' }}
     name: Check for deprecations
     runs-on: ubuntu-latest
     timeout-minutes: 15

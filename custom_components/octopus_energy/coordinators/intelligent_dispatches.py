@@ -77,12 +77,13 @@ class IntelligentDispatchesCoordinatorResult(BaseCoordinatorResult):
   requests_current_hour: int
   requests_current_hour_last_reset: datetime
 
-  def __init__(self, last_evaluated: datetime, request_attempts: int, dispatches: IntelligentDispatches, history: IntelligentDispatchesHistory, requests_current_hour: int, requests_current_hour_last_reset: datetime, last_error: Exception | None = None):
+  def __init__(self, last_evaluated: datetime, request_attempts: int, dispatches: IntelligentDispatches, history: IntelligentDispatchesHistory, requests_current_hour: int, requests_current_hour_last_reset: datetime, last_error: Exception | None = None, *, reused_recent_dispatches: bool = False):
     super().__init__(last_evaluated, request_attempts, REFRESH_RATE_IN_MINUTES_INTELLIGENT, None, last_error)
     self.dispatches = dispatches
     self.history = history
     self.requests_current_hour = requests_current_hour
     self.requests_current_hour_last_reset = requests_current_hour_last_reset
+    self.reused_recent_dispatches = reused_recent_dispatches
 
 def merge_started_dispatches(current: datetime,
                              current_state: str,
@@ -190,6 +191,10 @@ async def async_retrieve_intelligent_dispatches(
           (existing_intelligent_dispatches_result.last_retrieved + timedelta(minutes=1)) > current):
         error = f"Manual refreshing of dispatches cannot be be called again until {existing_intelligent_dispatches_result.last_retrieved + timedelta(minutes=1)}"
         _LOGGER.debug(error)
+        has_recent_success = existing_intelligent_dispatches_result.dispatches is not None and (
+          existing_intelligent_dispatches_result.last_error is None
+          or existing_intelligent_dispatches_result.reused_recent_dispatches
+        )
         return IntelligentDispatchesCoordinatorResult(
           existing_intelligent_dispatches_result.last_evaluated,
           existing_intelligent_dispatches_result.request_attempts,
@@ -197,7 +202,8 @@ async def async_retrieve_intelligent_dispatches(
           existing_intelligent_dispatches_result.history,
           requests_current_hour,
           requests_last_reset,
-          last_error=error
+          last_error=error,
+          reused_recent_dispatches=has_recent_success
         )
 
       dispatches = None
