@@ -848,16 +848,16 @@ async def async_register_intelligent_devices(hass, config: dict, now: datetime, 
     if intelligent_devices is None or len(intelligent_devices) < 1:
       intelligent_devices = mock_intelligent_devices()
   else:
+    cached_devices = await async_load_cached_intelligent_devices(hass, account_id)
     try:
-      intelligent_devices = await client.async_get_intelligent_devices(account_id)
-      if any(device.provider is None or device.capabilities is None for device in intelligent_devices):
-        cached_devices = await async_load_cached_intelligent_devices(hass, account_id)
-        preserve_cached_intelligent_device_metadata(intelligent_devices, cached_devices)
+      intelligent_devices = await client.async_get_intelligent_devices(
+        account_id, known_device_ids=frozenset(device.id for device in (cached_devices or [])),
+      )
+      preserve_cached_intelligent_device_metadata(intelligent_devices, cached_devices)
     except Exception as e:
       if isinstance(e, ApiException) == False:
         raise
 
-      cached_devices = await async_load_cached_intelligent_devices(hass, account_id)
       if cached_devices is not None:
         _LOGGER.warning(f"Using cached intelligent device information for {account_id} during startup. This data will be updated automatically when available.")
       intelligent_devices = cached_devices or []

@@ -474,17 +474,21 @@ FULLY_SUPPORTED_INTELLIGENT_PROVIDERS = [
 
 def get_device_intelligent_features(device: IntelligentDevice) -> IntelligentFeatures:
   capabilities = device.capabilities
-  if capabilities is None and device.provider is not None:
+  legacy = get_intelligent_features(device.provider) if device.provider is not None else None
+  if capabilities is None and legacy is not None:
     # Older cached devices predate the capability response.
-    return get_intelligent_features(device.provider)
+    return legacy
 
   capabilities = capabilities or frozenset()
   preference_updates = "FlexUpdatePreferencesCapability" in capabilities
   smart_charge = "FlexSuspendDeviceCapability" in capabilities
   bump_charge = {"FlexTriggerBoostChargeCapability", "FlexCancelBoostChargeCapability"} <= capabilities
-  # Kraken exposes no distinct capability for planning dispatches. Use plans
-  # for devices whose charging Octopus manages, as indicated by these controls.
-  planned_dispatches = preference_updates or smart_charge or bump_charge
+  # Kraken advertises controls, not dispatch support. Preserve established
+  # plan handling for known devices; for new devices use Octopus-managed controls.
+  planned_dispatches = (
+    legacy.planned_dispatches_supported if legacy is not None and not legacy.is_default_features
+    else preference_updates or smart_charge or bump_charge
+  )
   return IntelligentFeatures(
     is_default_features=False,
     bump_charge_supported=bump_charge,

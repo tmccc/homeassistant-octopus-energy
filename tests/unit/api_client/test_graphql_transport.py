@@ -123,6 +123,17 @@ async def test_graphql_keeps_genuine_provider_error_envelope(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_intelligent_discovery_preserves_http_400_validation_message(monkeypatch):
+  client, session = mock_client(monkeypatch, authenticated=True)
+  message = "Cannot query field 'provider' on type 'SmartFlexDeviceInterface'."
+  body = {"errors": [{"message": message, "locations": [{"line": 4, "column": 5}]}]}
+  session.post.return_value.__aenter__.return_value = response(400, json.dumps(body))
+
+  with pytest.raises(RequestException, match="Cannot query field 'provider'"):
+    await client.async_get_intelligent_devices("A-FIXTURE0")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("target", ["kraken", "octopus"])
 async def test_graphql_http_400_validation_error_keeps_provider_envelope(monkeypatch, target):
   client, session = mock_client(monkeypatch, authenticated=True)

@@ -140,7 +140,7 @@ async def test_account_loads_without_intelligent_devices_when_the_api_and_cache_
   assert entry.state is ConfigEntryState.LOADED
   assert hass.data[DOMAIN][ACCOUNT][DATA_INTELLIGENT_DEVICES].devices == []
   assert hass.data[DOMAIN][ACCOUNT][DATA_CLIENT] is client
-  client.async_get_intelligent_devices.assert_awaited_once_with(ACCOUNT)
+  client.async_get_intelligent_devices.assert_awaited_once_with(ACCOUNT, known_device_ids=frozenset())
 
 
 @pytest.mark.asyncio
@@ -209,6 +209,7 @@ async def test_device_capabilities_are_cached_and_reload_only_if_controls_change
 
   cached, = await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT)
   assert entry.state is ConfigEntryState.LOADED
+  client.async_get_intelligent_devices.assert_awaited_once_with(ACCOUNT, known_device_ids=frozenset({old.id}))
   assert cached.provider == "TESLA"
   assert cached.capabilities == {"FlexSuspendDeviceCapability"}
 

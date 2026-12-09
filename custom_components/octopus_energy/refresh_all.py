@@ -62,7 +62,8 @@ async def _async_refresh_registered_data(account_data: dict) -> dict:
         await coordinator.async_refresh()
         update_succeeded = coordinator.last_update_success is not False
       current = coordinator.data
-      if category == "intelligent_dispatches" and getattr(current, "reused_recent_dispatches", False):
+      if (category == "intelligent_dispatches" and current is not previous
+          and getattr(current, "reused_recent_dispatches", False)):
         # A recent successful dispatch fetch already supplies current data.
         status = "unchanged"
       elif not update_succeeded or getattr(current, "last_error", None) is not None:

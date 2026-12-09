@@ -165,6 +165,11 @@ async def test_intelligent_device_discovery_keeps_registered_vehicles_during_tem
 
   assert [device.id for device in result] == registered
 
+  result = await client.async_get_intelligent_devices(
+    "A-FIXTURE0", known_device_ids=frozenset({"AUTHENTICATION_PENDING", "PENDING_RETIREMENT", "RETIRED"}),
+  )
+  assert [device.id for device in result] == registered + ["AUTHENTICATION_PENDING"]
+
 
 @pytest.mark.asyncio
 async def test_heat_pump_accepts_schema_nullable_and_fractional_values(monkeypatch):

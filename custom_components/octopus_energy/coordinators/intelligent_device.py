@@ -57,7 +57,9 @@ async def async_refresh_devices(
       if mock_intelligent_data:
         devices = mock_intelligent_devices()
       else:
-        devices = await client.async_get_intelligent_devices(account_id)
+        devices = await client.async_get_intelligent_devices(
+          account_id, known_device_ids=frozenset(device.id for device in previous_request.devices),
+        )
         preserve_cached_intelligent_device_metadata(devices, previous_request.devices)
 
       # Check if new devices have been added

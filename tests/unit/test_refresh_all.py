@@ -94,6 +94,8 @@ class DummyCoordinator:
 async def test_refresh_all_reports_recent_dispatches_without_hiding_errors(
     prior_error, request_count, expected_status):
   checked_at = datetime.now(timezone.utc)
+  request_time = checked_at
+  account_info = {"id": "A-ONE"}
   previous = IntelligentDispatchesCoordinatorResult(
     checked_at - timedelta(seconds=1),
     1,
@@ -111,7 +113,7 @@ async def test_refresh_all_reports_recent_dispatches_without_hiding_errors(
 
     async def refresh_dispatches(self):
       self.data = await async_retrieve_intelligent_dispatches(
-        datetime.now(timezone.utc), client, {"id": "A-ONE"}, None,
+        request_time, client, account_info, None,
         self.data, False, True, True,
       )
 
@@ -125,6 +127,13 @@ async def test_refresh_all_reports_recent_dispatches_without_hiding_errors(
     result = await async_refresh_all_account_data(account_data)
     assert result["results"] == [{"category": "intelligent_dispatches", "status": expected_status}]
     assert result["counts"]["failed"] == (expected_status == "failed")
+  if expected_status == "unchanged":
+    account_info = None
+    request_time = checked_at + timedelta(minutes=2)
+    prior_cooldown = coordinator.data
+    result = await async_refresh_all_account_data(account_data)
+    assert coordinator.data is prior_cooldown
+    assert result["results"] == [{"category": "intelligent_dispatches", "status": "failed"}]
   assert coordinator.data.last_error is not None
   assert previous.next_refresh == original_due
   client.async_get_intelligent_dispatches.assert_not_awaited()
