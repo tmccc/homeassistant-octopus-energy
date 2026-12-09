@@ -26,7 +26,11 @@ from ..api_client import ApiException, OctopusEnergyApiClient
 from . import BaseCoordinatorResult, register_refresh_coordinator
 from ..api_client.intelligent_device import IntelligentDevice
 from ..intelligent import mock_intelligent_devices
-from ..storage.intelligent_device import async_save_cached_intelligent_devices, preserve_cached_intelligent_device_metadata
+from ..storage.intelligent_device import (
+  async_remember_intelligent_device_providers,
+  async_save_cached_intelligent_devices,
+  preserve_cached_intelligent_device_metadata,
+)
 from ..utils.repairs import safe_repair_key
 
 _LOGGER = logging.getLogger(__name__)
@@ -134,6 +138,7 @@ async def async_setup_intelligent_devices_coordinator(
 ):
   async def async_update_intelligent_devices_data():
     """Fetch data from API endpoint."""
+    nonlocal known_providers, provider_metadata_saved
     account_data = hass.data[DOMAIN][account_id]
     client: OctopusEnergyApiClient = account_data[DATA_CLIENT]
     previous = account_data[DATA_INTELLIGENT_DEVICES]
@@ -150,8 +155,14 @@ async def async_setup_intelligent_devices_coordinator(
     )
     if hass.data.get(DOMAIN, {}).get(account_id) is account_data and account_data.get(DATA_CLIENT) is client:
       account_data[DATA_INTELLIGENT_DEVICES] = result
-      if result is not previous and result.last_error is None and not mock_intelligent_data and provider_metadata_saved:
-        await async_save_cached_intelligent_devices(hass, account_id, result.devices)
+      if result is not previous and result.last_error is None and not mock_intelligent_data:
+        if not provider_metadata_saved:
+          known_providers, provider_metadata_saved = await async_remember_intelligent_device_providers(
+            hass, account_id, previous.devices, known_providers=known_providers,
+          )
+        if (provider_metadata_saved and hass.data.get(DOMAIN, {}).get(account_id) is account_data
+            and account_data.get(DATA_CLIENT) is client):
+          await async_save_cached_intelligent_devices(hass, account_id, result.devices)
     return result
 
   hass.data[DOMAIN][account_id][DATA_INTELLIGENT_DEVICE_COORDINATOR] = DataUpdateCoordinator(

@@ -294,6 +294,28 @@ async def test_failed_provider_migration_preserves_previous_roster_on_disk(hass,
   assert cached.id == old.id
   assert cached.provider == old.provider
 
+  # The first write failed, but a later successful poll can finish migration
+  # before replacing the stale active roster with the current empty one.
+  monkeypatch.setattr(Store, "async_save", save)
+  runtime = hass.data[DOMAIN][ACCOUNT]
+  coordinator = runtime[DATA_INTELLIGENT_DEVICE_COORDINATOR]
+  current = runtime[DATA_INTELLIGENT_DEVICES].next_refresh + timedelta(minutes=1)
+  monkeypatch.setattr(intelligent_device, "now", lambda: current)
+  await coordinator.async_refresh()
+
+  assert runtime[DATA_INTELLIGENT_DEVICES].devices == []
+  assert await octopus_energy.async_load_cached_intelligent_devices(hass, ACCOUNT) == []
+  provider_store = Store(hass, 1, f"octopus_energy.{ACCOUNT}_intelligent_device_providers")
+  assert await provider_store.async_load() == {old.id: old.provider}
+
+  returned = IntelligentDevice(old.id, None, old.make, old.model, 50, None, old.device_type)
+  client.async_get_intelligent_devices.return_value = [returned]
+  current = runtime[DATA_INTELLIGENT_DEVICES].next_refresh + timedelta(minutes=1)
+  await coordinator.async_refresh()
+
+  assert returned.provider == old.provider
+  assert runtime[DATA_INTELLIGENT_DEVICES].devices == [returned]
+
 
 @pytest.mark.asyncio
 async def test_startup_account_cache_retries_soon_and_persists_live_recovery(hass, monkeypatch):

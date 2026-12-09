@@ -35,20 +35,21 @@ async def async_load_cached_intelligent_devices(hass, account_id: str) -> list[I
 
 async def async_remember_intelligent_device_providers(
   hass, account_id: str, cached_devices: list[IntelligentDevice] | None,
+  *, known_providers: dict[str, str] | None = None,
 ) -> tuple[dict[str, str], bool]:
   """Keep provider metadata independently of the latest active device list."""
   from_roster = {device.id: device.provider for device in (cached_devices or []) if device.provider}
   store = storage.Store[dict[str, str]](
     hass, 1, f"octopus_energy.{account_id}_intelligent_device_providers", private=True, atomic_writes=True,
   )
-  providers = from_roster
+  providers = (known_providers or {}) | from_roster
   try:
     stored = await store.async_load()
     if isinstance(stored, dict):
       providers = {
         device_id: provider for device_id, provider in stored.items()
         if isinstance(device_id, str) and isinstance(provider, str) and provider
-      } | from_roster
+      } | providers
     if not providers or providers == stored:
       return providers, True
 
