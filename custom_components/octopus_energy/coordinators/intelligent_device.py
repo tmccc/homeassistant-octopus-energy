@@ -46,7 +46,8 @@ async def async_refresh_devices(
   account_id: str,
   current_intelligent_devices: list[IntelligentDevice],
   mock_intelligent_data: bool,
-  previous_request: IntelligentDeviceCoordinatorResult
+  previous_request: IntelligentDeviceCoordinatorResult,
+  known_providers: dict[str, str] | None = None,
 ):
   if (current >= previous_request.next_refresh):
 
@@ -57,10 +58,11 @@ async def async_refresh_devices(
       if mock_intelligent_data:
         devices = mock_intelligent_devices()
       else:
+        known_device_ids = frozenset(known_providers or {}) | frozenset(device.id for device in previous_request.devices)
         devices = await client.async_get_intelligent_devices(
-          account_id, known_device_ids=frozenset(device.id for device in previous_request.devices),
+          account_id, known_device_ids=known_device_ids,
         )
-        preserve_cached_intelligent_device_metadata(devices, previous_request.devices)
+        preserve_cached_intelligent_device_metadata(devices, previous_request.devices, known_providers)
 
       # Check if new devices have been added
       for device in devices:
@@ -126,7 +128,10 @@ async def async_refresh_devices(
 
   return previous_request
 
-async def async_setup_intelligent_devices_coordinator(hass, account_id: str, intelligent_devices: list[IntelligentDevice], mock_intelligent_data: bool):
+async def async_setup_intelligent_devices_coordinator(
+  hass, account_id: str, intelligent_devices: list[IntelligentDevice], mock_intelligent_data: bool, *,
+  known_providers: dict[str, str], provider_metadata_saved: bool,
+):
   async def async_update_intelligent_devices_data():
     """Fetch data from API endpoint."""
     account_data = hass.data[DOMAIN][account_id]
@@ -141,10 +146,11 @@ async def async_setup_intelligent_devices_coordinator(hass, account_id: str, int
       intelligent_devices,
       mock_intelligent_data,
       previous,
+      known_providers,
     )
     if hass.data.get(DOMAIN, {}).get(account_id) is account_data and account_data.get(DATA_CLIENT) is client:
       account_data[DATA_INTELLIGENT_DEVICES] = result
-      if result is not previous and result.last_error is None and not mock_intelligent_data:
+      if result is not previous and result.last_error is None and not mock_intelligent_data and provider_metadata_saved:
         await async_save_cached_intelligent_devices(hass, account_id, result.devices)
     return result
 

@@ -49,6 +49,7 @@ from .storage.account import async_load_cached_account, async_save_cached_accoun
 from .storage.clear_cache import clear_cache_files
 from .storage.intelligent_device import (
   async_load_cached_intelligent_devices,
+  async_remember_intelligent_device_providers,
   async_save_cached_intelligent_devices,
   preserve_cached_intelligent_device_metadata,
 )
@@ -840,6 +841,8 @@ async def async_setup(hass, config):
 async def async_register_intelligent_devices(hass, config: dict, now: datetime, account_id: str, should_mock_intelligent_data: bool):
   intelligent_manual_service_enabled = True
   device_error = None
+  known_providers = {}
+  provider_metadata_saved = True
   client: OctopusEnergyApiClient = hass.data[DOMAIN][account_id][DATA_CLIENT]
 
   if should_mock_intelligent_data:
@@ -849,11 +852,15 @@ async def async_register_intelligent_devices(hass, config: dict, now: datetime, 
       intelligent_devices = mock_intelligent_devices()
   else:
     cached_devices = await async_load_cached_intelligent_devices(hass, account_id)
+    known_providers, provider_metadata_saved = await async_remember_intelligent_device_providers(
+      hass, account_id, cached_devices,
+    )
+    known_device_ids = frozenset(known_providers) | frozenset(device.id for device in (cached_devices or []))
     try:
       intelligent_devices = await client.async_get_intelligent_devices(
-        account_id, known_device_ids=frozenset(device.id for device in (cached_devices or [])),
+        account_id, known_device_ids=known_device_ids,
       )
-      preserve_cached_intelligent_device_metadata(intelligent_devices, cached_devices)
+      preserve_cached_intelligent_device_metadata(intelligent_devices, cached_devices, known_providers)
     except Exception as e:
       if isinstance(e, ApiException) == False:
         raise
@@ -874,10 +881,13 @@ async def async_register_intelligent_devices(hass, config: dict, now: datetime, 
       config[CONFIG_MAIN_INTELLIGENT_SETTINGS][CONFIG_MAIN_INTELLIGENT_MANUAL_DISPATCHES] == False):
     intelligent_manual_service_enabled = False
 
-  if device_error is None and not should_mock_intelligent_data:
+  if device_error is None and not should_mock_intelligent_data and provider_metadata_saved:
     await async_save_cached_intelligent_devices(hass, account_id, intelligent_devices)
 
-  await async_setup_intelligent_devices_coordinator(hass, account_id, intelligent_devices, should_mock_intelligent_data)
+  await async_setup_intelligent_devices_coordinator(
+    hass, account_id, intelligent_devices, should_mock_intelligent_data,
+    known_providers=known_providers, provider_metadata_saved=provider_metadata_saved,
+  )
 
   for intelligent_device in intelligent_devices:
     # An older account-wide cache does not identify the device it belongs to.
