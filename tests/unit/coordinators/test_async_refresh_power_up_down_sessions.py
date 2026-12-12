@@ -660,3 +660,36 @@ async def test_when_upcoming_power_down_events_present_and_region_is_none_then_n
 
     assert_raised_all_power_up_event(actual_fired_events[EVENT_ALL_POWER_UP_SESSIONS], account_id, [], [])
     assert_raised_all_power_up_event(actual_fired_events[EVENT_ALL_FREE_ELECTRICITY_SESSIONS], account_id, [], [])
+
+
+@pytest.mark.asyncio
+async def test_restart_restores_notification_ids_but_refreshes_data(monkeypatch):
+  from custom_components.octopus_energy.coordinators import power_up_down_sessions as sessions
+
+  current = datetime.fromisoformat("2026-12-04T12:00:00+00:00")
+  saving = SavingSession("1", "SAVE", current + timedelta(hours=1), current + timedelta(hours=2), 1)
+  offer = SavingSession("2", "OFFER", saving.start, saving.end, 0, availability="OPEN", token_cost=3)
+  client = mock.Mock(
+    async_get_saving_sessions=mock.AsyncMock(return_value=SavingSessionsResponse([saving], [], [offer], [], region, 5)),
+    async_get_free_electricity_sessions=mock.AsyncMock(return_value=FreeElectricitySessionsResponse([])),
+  )
+  account = {sessions.DATA_CLIENT: client}
+  hass = mock.Mock(data={sessions.DOMAIN: {"ABC123": account}})
+  store = mock.Mock(async_load=mock.AsyncMock(return_value={"down": ["SAVE"], "up": []}), async_save=mock.AsyncMock())
+  monkeypatch.setattr(sessions, "Store", mock.Mock(return_value=store))
+  monkeypatch.setattr(sessions, "now", lambda: current)
+  monkeypatch.setattr(sessions, "DataUpdateCoordinator", lambda *args, **kwargs: kwargs["update_method"])
+  await sessions.async_setup_power_up_down_coordinators(hass, "ABC123")
+  update = account[sessions.DATA_POWER_UP_DOWN_COORDINATOR]
+  assert (await update()).token_balance == 5
+  store.async_save.assert_not_awaited()
+  events = dict(call.args for call in hass.bus.async_fire.call_args_list)
+  assert EVENT_NEW_SAVING_SESSION not in events and EVENT_NEW_POWER_DOWN_SESSION not in events
+  assert events[EVENT_ALL_POWER_UP_SESSIONS]["available_events"][0]["token_cost"] == 3
+  assert events[EVENT_ALL_POWER_DOWN_SESSIONS]["available_events"][0]["code"] == "SAVE"
+  replacement = SavingSession("1", "CHANGED", saving.start, saving.end, 1)
+  client.async_get_saving_sessions.return_value = SavingSessionsResponse([replacement], [], [], [], region, 5)
+  account[sessions.DATA_POWER_UP_DOWN_FORCE_UPDATE] = True
+  await update()
+  assert EVENT_NEW_SAVING_SESSION in [call.args[0] for call in hass.bus.async_fire.call_args_list]
+  store.async_save.assert_awaited_once_with({"down": ["CHANGED"], "up": []})

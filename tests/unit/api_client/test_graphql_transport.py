@@ -61,7 +61,7 @@ async def test_query_and_token_exchange_raise_safe_transport_errors(monkeypatch,
   assert caught.value.__suppress_context__ is True
   assert session.post.call_args.kwargs["allow_redirects"] is False
   timeout = session.post.call_args.kwargs["timeout"]
-  assert timeout.total is None
+  assert timeout.total == 60
   assert timeout.sock_connect == timeout.sock_read == 20
   assert client._is_api_key_invalid is False
   if not authenticated:
@@ -275,8 +275,45 @@ async def test_legacy_requests_inherit_configured_timeout():
   client = OctopusEnergyApiClient("fixture", timeout_in_seconds=7)
   try:
     session = await client._create_client_session()
-    assert session.timeout.total is None
+    assert session.timeout.total == 60
     assert session.timeout.sock_connect == session.timeout.sock_read == 7
   finally:
     await client.async_close()
   assert client._is_api_key_invalid is False
+
+
+@pytest.mark.asyncio
+async def test_managed_session_uses_integration_headers_and_detaches_on_unload():
+  session = Mock()
+  session.post.return_value.__aenter__ = AsyncMock(return_value=response(200, '{"data":{}}'))
+  session.post.return_value.__aexit__ = AsyncMock(return_value=False)
+  factory = Mock(return_value=session)
+  client = OctopusEnergyApiClient(PRIVATE_VALUE, session_factory=factory)
+  client._graphql_token = "test-access-token"
+  client._graphql_expiration = now() + timedelta(hours=1)
+  await client.async_run_graphql_query(QUERY)
+  assert await client._create_client_session() is session
+  factory.assert_called_once_with(timeout=client._timeout)
+  assert session.post.call_args.kwargs["headers"]["user-agent"] == client._default_headers["user-agent"]
+  await client.async_close()
+  session.detach.assert_called_once_with()
+  session.close.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cost", [None, 0, 3])
+async def test_weekend_tokens_are_independent_of_event_cost(monkeypatch, cost):
+  client, session = mock_client(monkeypatch, authenticated=True)
+  event = {
+    "eventType": "WEEKEND_HAPPY_HOUR", "id": "1", "code": "TEST",
+    "startAt": "2026-12-13T12:00:00Z", "endAt": "2026-12-13T13:00:00Z",
+    "rewardPerKwhInOctoPoints": 0, "capacityStatus": "AVAILABLE", "tokenCost": cost,
+  }
+  body = {"data": {"savingSessions": {
+    "events": [event], "account": {"joinedEvents": [], "tokenBalance": 5},
+  }}}
+  session.post.return_value.__aenter__.return_value = response(200, json.dumps(body))
+  result = await client.async_get_saving_sessions("A-FIXTURE0")
+  assert "tokenCost" in session.post.call_args.kwargs["json"]["query"]
+  assert result.token_balance == 5
+  assert result.available_power_up_events[0].token_cost == cost

@@ -9,6 +9,8 @@ from typing import Any, ClassVar, Mapping
 import aiohttp
 from yarl import URL
 
+from ..const import INTEGRATION_USER_AGENT
+
 
 REST_API_ORIGIN = URL("https://api.oegb-kraken.energy")
 MAX_REST_PAGES = 50
@@ -173,7 +175,9 @@ async def async_execute_rest_operation(
     visited.add(url)
 
     try:
-      async with client_session.get(url, auth=auth, allow_redirects=False, timeout=timeout) as response:
+      async with client_session.get(
+        url, auth=auth, allow_redirects=False, timeout=timeout, headers={"user-agent": INTEGRATION_USER_AGENT},
+      ) as response:
         if not 200 <= response.status < 300:
           raise RestApiError(f"Octopus REST operation {operation} returned HTTP {response.status}", status=response.status)
         if route.empty_response:

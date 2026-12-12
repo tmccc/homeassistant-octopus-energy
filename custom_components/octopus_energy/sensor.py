@@ -44,6 +44,7 @@ from .cost_tracker.cost_tracker_month import OctopusEnergyCostTrackerMonthSensor
 from .octoplus.free_electricity_session_baseline import OctopusEnergyFreeElectricitySessionBaseline
 from .octoplus.power_up_baseline import OctopusEnergyPowerUpBaseline
 from .octoplus.power_down_baseline import OctopusEnergyPowerDownBaseline
+from .octoplus.weekend_happy_hour_tokens import OctopusEnergyOctoplusWeekendHappyHourTokens
 from .octoplus.weekend_happy_hours import OctopusEnergyOctoplusWeekendHappyHours
 from .diagnostics_entities.account_data_last_retrieved import OctopusEnergyAccountDataLastRetrieved
 from .diagnostics_entities.electricity_current_consumption_home_pro_data_last_retrieved import OctopusEnergyElectricityCurrentConsumptionHomeProDataLastRetrieved
@@ -169,7 +170,8 @@ async def get_unique_electricity_rates(hass, client: OctopusEnergyApiClient, tar
     
     total_unique_rates = len(get_unique_rates(current_date - timedelta(days=1), rates))
     if total_unique_rates < 1:
-      raise Exception(f"Unique rates for tariff '{tariff.code}' is less than 1")
+      _LOGGER.warning(f"No rates found for tariff '{tariff.product}/{tariff.code}' to determine unique rates. Defaulting to single unique rate.")
+      return 1
 
     await async_save_cached_tariff_total_unique_rates(hass, tariff.code, total_unique_rates)
 
@@ -352,6 +354,8 @@ async def async_setup_default_sensors(hass: HomeAssistant, config, async_add_ent
     octoplus_points = OctopusEnergyOctoplusPoints(hass, client, account_id)
     hass.data[DOMAIN][account_id][DATA_OCTOPLUS_POINTS_ENTITY] = octoplus_points
     entities.append(octoplus_points)
+    entities.append(OctopusEnergyOctoplusWeekendHappyHourTokens(hass, power_up_down_coordinator, account_id))
+    # Retain the original hours estimate for dashboards and automations during migration.
     entities.append(OctopusEnergyOctoplusWeekendHappyHours(hass, power_up_down_coordinator, account_id))
 
     if legacy_saving_sessions_free_electricity_present:

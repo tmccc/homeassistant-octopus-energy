@@ -395,6 +395,7 @@ backend_octoplus_saving_session_query = '''query {{
       }}
       eventType
       capacityStatus
+      tokenCost
 		}}
 		account(accountNumber: "{account_id}") {{
       signedUpMeterPoint {{
@@ -885,7 +886,7 @@ def calculate_token_retrieval_cooldown(failure_count: int) -> timedelta:
 
 class OctopusEnergyApiClient:
 
-  def __init__(self, api_key, electricity_price_cap = None, gas_price_cap = None, timeout_in_seconds = 20, favour_direct_debit_rates = True):
+  def __init__(self, api_key, electricity_price_cap = None, gas_price_cap = None, timeout_in_seconds = 20, favour_direct_debit_rates = True, *, session_factory=None):
     if (api_key is None):
       raise Exception('API KEY is not set')
 
@@ -905,7 +906,8 @@ class OctopusEnergyApiClient:
     self._gas_price_cap = gas_price_cap
     self._favour_direct_debit_rates = favour_direct_debit_rates
 
-    self._timeout = aiohttp.ClientTimeout(total=None, sock_connect=timeout_in_seconds, sock_read=timeout_in_seconds)
+    self._session_factory = session_factory
+    self._timeout = aiohttp.ClientTimeout(total=60, sock_connect=timeout_in_seconds, sock_read=timeout_in_seconds)
     self._default_headers = { "user-agent": INTEGRATION_USER_AGENT }
 
     self._session = None
@@ -921,7 +923,11 @@ class OctopusEnergyApiClient:
   async def async_close(self):
     async with self._session_lock:
       if self._session is not None:
-        await self._session.close()
+        if self._session_factory is None:
+          await self._session.close()
+        else:
+          # Home Assistant owns the shared connector.
+          self._session.detach()
 
   async def _create_client_session(self):
     if self._session is not None:
@@ -931,7 +937,10 @@ class OctopusEnergyApiClient:
       if self._session is not None:
         return self._session
       
-      self._session = aiohttp.ClientSession(timeout=self._timeout, headers=self._default_headers, skip_auto_headers=['User-Agent'])
+      if self._session_factory is not None:
+        self._session = self._session_factory(timeout=self._timeout)
+      else:
+        self._session = aiohttp.ClientSession(timeout=self._timeout, headers=self._default_headers, skip_auto_headers=['User-Agent'])
       return self._session
 
   @asynccontextmanager
@@ -939,6 +948,9 @@ class OctopusEnergyApiClient:
     """Normalize connection and response-body failures for all HTTP requests."""
     try:
       session = await self._create_client_session()
+      if self._session_factory is not None:
+        # HA supplies its own default User-Agent, so identify this integration per request.
+        kwargs["headers"] = {**self._default_headers, **kwargs.get("headers", {})}
       async with getattr(session, method)(url, **kwargs) as response:
         yield response
     except TimeoutError:
@@ -1487,7 +1499,8 @@ class OctopusEnergyApiClient:
                                                  list(map(lambda gsp: f"{gsp['regionId']}", ev["targetRegion"]))
                                                  if "targetRegion" in ev and ev["targetRegion"] is not None
                                                  else None,
-                                                 ev["capacityStatus"])
+                                                 ev["capacityStatus"],
+                                                 int(ev["tokenCost"]) if "tokenCost" in ev and ev["tokenCost"] is not None else None)
             if ev["eventType"] in power_down_event_types:
               available_power_down_events.append(saving_session_event)
             elif ev["eventType"] in power_up_event_types and saving_session_event.availability is not None:

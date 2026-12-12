@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.components.sensor import (
   RestoreSensor,
+  SensorDeviceClass,
   SensorStateClass,
 )
 
@@ -60,6 +61,16 @@ class OctopusEnergyIntelligentChargeCapHours(CoordinatorEntity, OctopusEnergyInt
     return SensorStateClass.TOTAL_INCREASING
 
   @property
+  def device_class(self):
+    """The type of sensor"""
+    return SensorDeviceClass.DURATION
+
+  @property
+  def native_unit_of_measurement(self):
+    """The unit of measurement of sensor"""
+    return "h"
+
+  @property
   def extra_state_attributes(self):
     """Attributes of the sensor."""
     return self._attributes
@@ -75,11 +86,8 @@ class OctopusEnergyIntelligentChargeCapHours(CoordinatorEntity, OctopusEnergyInt
     if (result is not None and result.dispatches is not None):
       _LOGGER.debug(f"Updating OctopusEnergyIntelligentChargeCapHours for '{self._device.id}'")
 
-      applicable_dispatches = []
-      applicable_dispatches.extend(result.dispatches.started_actual)
-      applicable_dispatches.extend(result.dispatches.completed)
-
-      self._state = get_dispatch_hours_for_intelligent_day(current, applicable_dispatches, True)
+      # Completed dispatches lack a source and can also include manual boosts.
+      self._state = get_dispatch_hours_for_intelligent_day(current, result.dispatches.started_actual, True)
     else:
       self._state = None
 
@@ -96,4 +104,4 @@ class OctopusEnergyIntelligentChargeCapHours(CoordinatorEntity, OctopusEnergyInt
     if state is not None and last_sensor_state is not None and self._state is None:
       self._state = None if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) else last_sensor_state.native_value
       self._attributes = dict_to_typed_dict(state.attributes, [])
-      _LOGGER.debug(f'Restored OctopusEnergyIntelligentCurrentState state: {self._state}')
+      _LOGGER.debug(f'Restored OctopusEnergyIntelligentChargeCapHours state: {self._state}')

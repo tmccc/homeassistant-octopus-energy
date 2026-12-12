@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from functools import partial
 from datetime import datetime, timedelta
 
 import voluptuous as vol
@@ -10,6 +11,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.device import async_entity_id_to_device
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.service import async_register_admin_service
@@ -423,7 +425,11 @@ async def async_setup_dependencies(hass, config, entry_id: str | None = None):
 
   # Close any existing clients, as our new client may have changed
   await _async_close_client(hass, account_id)
-  client = OctopusEnergyApiClient(config[CONFIG_MAIN_API_KEY], electricity_price_cap, gas_price_cap, favour_direct_debit_rates=favour_direct_debit_rates)
+  client = OctopusEnergyApiClient(
+    config[CONFIG_MAIN_API_KEY], electricity_price_cap, gas_price_cap,
+    favour_direct_debit_rates=favour_direct_debit_rates,
+    session_factory=partial(async_create_clientsession, hass),
+  )
   hass.data[DOMAIN][account_id][DATA_CLIENT] = client
 
   if (CONFIG_MAIN_HOME_PRO_SETTINGS in config and

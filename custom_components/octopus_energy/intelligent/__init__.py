@@ -459,6 +459,7 @@ FULLY_SUPPORTED_INTELLIGENT_PROVIDERS = [
   "HUAWEI",
   "JEDLIX",
   "JEDLIX-V2",
+  "MERCEDES",
   "MYENERGI",
   "OCPP_WALLBOX",
   "SENSI",
@@ -519,6 +520,10 @@ def device_type_to_friendly_string(device_type: str) -> str:
   else:
     return device_type
   
+def is_charge_target_state_of_charge(device_type: str) -> bool:
+  """Chargers specify a percentage to add and vehicles specify the target charge."""
+  return device_type != INTELLIGENT_DEVICE_KIND_ELECTRIC_VEHICLE_CHARGERS
+
 def has_dispatch_items_changed(existing_dispatches: list[SimpleIntelligentDispatchItem], new_dispatches: list[SimpleIntelligentDispatchItem]):
   if len(existing_dispatches) != len(new_dispatches):
     return True

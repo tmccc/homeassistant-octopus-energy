@@ -540,11 +540,17 @@ Each item within `baselines` consists of the following attributes
 
     You can use the [data_last_retrieved sensor](./diagnostics.md#free-electricity-sessions-data-last-retrieved) to determine when the underlying data was last retrieved from the OE servers.
 
+## Octoplus Weekend Happy Hour Tokens
+
+`sensor.octopus_energy_{{ACCOUNT_ID}}_octoplus_weekend_happy_hour_tokens`
+
+This sensor shows the token balance reported by Octopus. Each available Power Up event includes its own `token_cost` when Octopus supplies one. Check that cost before booking because the number of hours you can book varies.
+
 ## Octoplus Weekend Happy Hours
 
-`sensor.octopus_energy_{{ACCOUNT_ID}}_weekend_happy_hours`
+`sensor.octopus_energy_{{ACCOUNT_ID}}_octoplus_weekend_happy_hours`
 
-Determines the current number of weekend happy hours available for use. This sensor will only be available if you have enrolled on the octoplus programme. 
+This legacy estimate assumes two tokens per hour. Existing automations can read its `token_balance` attribute for the actual balance.
 
 !!! note
     This will only be available if you have enrolled into Octoplus. Once enrolled, reload the integration to gain access to this sensor.

@@ -28,13 +28,15 @@ class SavingSession(BaseOctoplusSession):
     end: datetime,
     octopoints: int,
     targetRegions: list[str] | None = None,
-    availability: str | None = None
+    availability: str | None = None,
+    token_cost: int | None = None
   ):
     BaseOctoplusSession.__init__(self, code, start, end)
     self.id = id
     self.octopoints = octopoints
     self.targetRegions = targetRegions
     self.availability = availability
+    self.token_cost = token_cost
 
 class SavingSessionsResponse:
   available_power_down_events: list[SavingSession]
@@ -42,7 +44,7 @@ class SavingSessionsResponse:
   available_power_up_events: list[SavingSession]
   joined_power_up_events: list[SavingSession]
   region_id: str | None
-  weekend_happy_hours: int | None
+  token_balance: int | None
 
   def __init__(
     self,
@@ -51,11 +53,11 @@ class SavingSessionsResponse:
     available_power_up_events: list[SavingSession],
     joined_power_up_events: list[SavingSession],
     region: str | None,
-    weekend_happy_hours: int | None = None
+    token_balance: int | None = None
   ):
     self.available_power_down_events = available_power_down_events
     self.joined_power_down_events = joined_power_down_events
     self.available_power_up_events = available_power_up_events
     self.joined_power_up_events = joined_power_up_events
     self.region_id = region
-    self.weekend_happy_hours = weekend_happy_hours
+    self.token_balance = token_balance

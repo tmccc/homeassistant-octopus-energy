@@ -2,6 +2,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Callable, Any
 
+from homeassistant.helpers.storage import Store
 from homeassistant.util.dt import (now, as_local)
 from homeassistant.helpers.update_coordinator import (
   DataUpdateCoordinator
@@ -37,15 +38,15 @@ class PowerUpDownSessionsCoordinatorResult(BaseCoordinatorResult):
   joined_power_down_events: list[SavingSession]
   available_power_up_events: list[SavingSession]
   joined_power_up_events: list[SavingSession | FreeElectricitySession]
-  weekend_happy_hours: int
+  token_balance: int
 
-  def __init__(self, last_evaluated: datetime, request_attempts: int, available_power_down_events: list[SavingSession], joined_power_down_events: list[SavingSession], available_power_up_events: list[SavingSession], joined_power_up_events: list[SavingSession | FreeElectricitySession], weekend_happy_hours: int = 0, last_error: Exception | None = None, *, free_electricity_events: list[FreeElectricitySession] | None = None):
+  def __init__(self, last_evaluated: datetime, request_attempts: int, available_power_down_events: list[SavingSession], joined_power_down_events: list[SavingSession], available_power_up_events: list[SavingSession], joined_power_up_events: list[SavingSession | FreeElectricitySession], token_balance: int = 0, last_error: Exception | None = None, *, free_electricity_events: list[FreeElectricitySession] | None = None):
     super().__init__(last_evaluated, request_attempts, REFRESH_RATE_IN_MINUTES_OCTOPLUS_POWER_DOWN, None, last_error)
     self.available_power_down_events = available_power_down_events
     self.joined_power_down_events = joined_power_down_events
     self.available_power_up_events = available_power_up_events
     self.joined_power_up_events = joined_power_up_events
-    self.weekend_happy_hours = weekend_happy_hours
+    self.token_balance = token_balance
     self.free_electricity_events = free_electricity_events if free_electricity_events is not None else []
 
 def filter_available_events(current: datetime, available_events: list[SavingSession], joined_events: list[SavingSession], regionId: str | None) -> list[SavingSession]:
@@ -232,7 +233,8 @@ async def async_refresh_power_up_down_sessions(
           "start": as_local(ev.start),
           "end": as_local(ev.end),
           "duration_in_minutes": ev.duration_in_minutes,
-          "availability": ev.availability
+          "availability": ev.availability,
+          "token_cost": ev.token_cost
         }, available_power_up_events)),
         "events": list(map(lambda ev: {
           "id": ev.id,
@@ -245,7 +247,7 @@ async def async_refresh_power_up_down_sessions(
 
       return PowerUpDownSessionsCoordinatorResult(
         current, 1, available_power_down_events, result.joined_power_down_events, available_power_up_events,
-        combined_joined_power_up_events, result.weekend_happy_hours, free_electricity_events=free_electricity_events,
+        combined_joined_power_up_events, result.token_balance, free_electricity_events=free_electricity_events,
       )
     except Exception as e:
       if isinstance(e, ApiException) == False:
@@ -260,7 +262,7 @@ async def async_refresh_power_up_down_sessions(
           existing_power_down_sessions_result.joined_power_down_events,
           existing_power_down_sessions_result.available_power_up_events,
           existing_power_down_sessions_result.joined_power_up_events,
-          existing_power_down_sessions_result.weekend_happy_hours,
+          existing_power_down_sessions_result.token_balance,
           last_error=e,
           free_electricity_events=existing_power_down_sessions_result.free_electricity_events,
         )
@@ -287,8 +289,19 @@ async def async_refresh_power_up_down_sessions(
 
 async def async_setup_power_up_down_coordinators(hass, account_id: str):
 
+  # Store only the event identities used for notifications. The full feeds are
+  # refreshed normally, including when the first poll after a restart fails.
+  store = Store(hass, 1, f"octopus_energy.{account_id}_session_notifications")
+  try:
+    saved = await store.async_load()
+  except Exception:
+    _LOGGER.warning("Could not load Octoplus notification history", exc_info=True)
+    saved = None
+  known = saved if isinstance(saved, dict) else {}
+
   async def async_update_power_down_sessions():
     """Fetch data from API endpoint."""
+    nonlocal known
     # Only get data every half hour or if we don't have any data
     current = now()
     account_data = hass.data[DOMAIN][account_id]
@@ -307,7 +320,26 @@ async def async_setup_power_up_down_coordinators(hass, account_id: str):
 
     account_data[DATA_POWER_UP_DOWN_SESSIONS] = result
     for event, data in pending_events:
+      if event in (EVENT_NEW_SAVING_SESSION, EVENT_NEW_POWER_DOWN_SESSION):
+        if data["event_code"] in known.get("down", []):
+          continue
+      elif event in (EVENT_NEW_FREE_ELECTRICITY_SESSION, EVENT_NEW_POWER_UP_SESSION):
+        if data["event_id"] in known.get("up", []):
+          continue
       hass.bus.async_fire(event, data)
+
+    if result is not previous_result and result.last_error is None:
+      identities = {
+        "down": sorted({ev.code for ev in result.available_power_down_events}),
+        "up": list(dict.fromkeys(ev.id for ev in result.joined_power_up_events)),
+      }
+      if identities != known:
+        try:
+          await store.async_save(identities)
+        except Exception:
+          _LOGGER.warning("Could not save Octoplus notification history", exc_info=True)
+        else:
+          known = identities
     return result
 
   hass.data[DOMAIN][account_id][DATA_POWER_UP_DOWN_COORDINATOR] = DataUpdateCoordinator(
