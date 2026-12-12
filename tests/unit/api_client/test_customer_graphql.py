@@ -146,3 +146,21 @@ def test_snapshot_exposes_customer_query_and_mutation_with_typed_arguments():
       definition, = parse(document).definitions
       assert definition.operation.value == kind
       assert definition.selection_set.selections[0].name.value == name
+
+
+@pytest.mark.parametrize(("kind", "name", "arguments"), [
+  ("query", "inkMessage", {"trackingCode": "fixture"}),
+  ("query", "inkMessage", {"messageRelayId": "fixture"}),
+  ("mutation", "createOnSiteJobsAppointment", {
+    "appointmentBookingSessionId": "fixture", "slotId": "slot", "comments": "doorbell",
+  }),
+])
+def test_customer_message_and_appointment_arguments(kind, name, arguments):
+  document, variables = build_customer_graphql_request(
+    load_customer_graphql_catalog(), "A-TEST", kind, name, arguments, "{ __typename }",
+  )
+  operation, = parse(document).definitions
+  field, = operation.selection_set.selections
+  assert field.name.value == name
+  assert {arg.name.value for arg in field.arguments} == arguments.keys()
+  assert variables == arguments

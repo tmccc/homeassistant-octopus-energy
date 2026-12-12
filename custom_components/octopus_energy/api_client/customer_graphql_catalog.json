@@ -971,23 +971,6 @@
         "return_type": "CreateDirectDebitInstruction",
         "selection_required": true
       },
-      "createElectricJuiceCharge": {
-        "arguments": {
-          "input": {
-            "required": true,
-            "type": "CreateElectricJuiceChargeInput!"
-          }
-        },
-        "deprecated": false,
-        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/mutations/createelectricjuicecharge/",
-        "permission_expression": "Can access ev public charging queries AND Can add charges to accounts",
-        "permissions": [
-          "Can access ev public charging queries",
-          "Can add charges to accounts"
-        ],
-        "return_type": "CreateElectricJuiceCharge",
-        "selection_required": true
-      },
       "createElectricJuiceCredit": {
         "arguments": {
           "input": {
@@ -1357,6 +1340,10 @@
           "appointmentBookingSessionId": {
             "required": true,
             "type": "UUID!"
+          },
+          "comments": {
+            "required": false,
+            "type": "String"
           },
           "slotId": {
             "required": true,
@@ -5218,6 +5205,26 @@
         "return_type": "AccountDebtPositionType",
         "selection_required": true
       },
+      "accountDebtPositionsByCustomerIdentifier": {
+        "arguments": {
+          "asOn": {
+            "required": false,
+            "type": "Date"
+          },
+          "identifier": {
+            "required": true,
+            "type": "String!"
+          }
+        },
+        "deprecated": false,
+        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/queries/accountdebtpositionsbycustomeridentifier/",
+        "permission_expression": "Can query delinquent debt positions for ledgers",
+        "permissions": [
+          "Can query delinquent debt positions for ledgers"
+        ],
+        "return_type": "[CustomerAccountDebtPositionType!]!",
+        "selection_required": true
+      },
       "accountIoEligibility": {
         "arguments": {
           "accountNumber": {
@@ -5662,6 +5669,38 @@
         "permissions": [],
         "return_type": "[Date]",
         "selection_required": false
+      },
+      "amrServiceProviders": {
+        "arguments": {
+          "after": {
+            "required": false,
+            "type": "String"
+          },
+          "before": {
+            "required": false,
+            "type": "String"
+          },
+          "first": {
+            "required": false,
+            "type": "Int"
+          },
+          "last": {
+            "required": false,
+            "type": "Int"
+          },
+          "mprn": {
+            "required": true,
+            "type": "String!"
+          }
+        },
+        "deprecated": false,
+        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/queries/amrserviceproviders/",
+        "permission_expression": "Can query contracts",
+        "permissions": [
+          "Can query contracts"
+        ],
+        "return_type": "AmrServiceProviderConnectionTypeConnection",
+        "selection_required": true
       },
       "annualElectricityConsumption": {
         "arguments": {
@@ -7924,8 +7963,12 @@
       "inkMessage": {
         "arguments": {
           "messageRelayId": {
-            "required": true,
-            "type": "String!"
+            "required": false,
+            "type": "String"
+          },
+          "trackingCode": {
+            "required": false,
+            "type": "String"
           }
         },
         "deprecated": false,
@@ -9886,15 +9929,15 @@
   },
   "source": {
     "customer_counts": {
-      "mutation": 314,
-      "query": 227
+      "mutation": 313,
+      "query": 229
     },
     "documented_counts": {
       "mutation": 513,
-      "query": 320
+      "query": 323
     },
     "reference_site_versions": [
-      "282697"
+      "285169"
     ],
     "reference_url": "https://developer.oegb-kraken.energy/graphql/reference/",
     "schema_endpoint": "https://api.oegb-kraken.energy/v1/graphql/",
