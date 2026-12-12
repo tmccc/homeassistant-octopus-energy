@@ -1,0 +1,36 @@
+name: Check Kraken customer catalogue
+
+on:
+  schedule:
+    - cron: '23 4 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'tmccc/homeassistant-octopus-energy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install requests lxml
+      - name: Read the public schema and customer permissions
+        run: python scripts/build_customer_graphql_catalog.py --output "$RUNNER_TEMP/live.json"
+      - name: Compare with the bundled catalogue
+        id: compare
+        shell: bash
+        run: |
+          python scripts/check_customer_graphql_catalog.py "$RUNNER_TEMP/live.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.compare.outcome == 'failure'
+        with:
+          name: kraken-customer-catalog
+          path: ${{ runner.temp }}/live.json
+          retention-days: 14

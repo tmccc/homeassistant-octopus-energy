@@ -330,6 +330,8 @@ Returns the bundled operation catalogue. Use `operation_type` to filter to `rest
 
 The GraphQL catalogue is a snapshot of the UK reference operations for which Octopus lists the Customer viewer as allowed. REST covers the documented customer and public energy data reads, including products, grid areas, consumption, tariff rates and standing charges. Partner, call-centre and account acquisition workflows use their own access. See the [Octopus GraphQL reference](https://developer.oegb-kraken.energy/graphql/reference/) and [REST endpoint guide](https://developer.oegb-kraken.energy/guides/rest/api-endpoints/).
 
+The [Kraken catalogue check](https://github.com/tmccc/homeassistant-octopus-energy/actions/workflows/check-customer-catalog.yml) runs every Sunday at 04:23 UTC and on demand. It uses public schema and reference data without account credentials. A failed comparison lists added, removed and changed customer operations and attaches the rebuilt catalogue for review. Reference build numbers alone do not trigger alerts. The check leaves the installed integration and account untouched.
+
 ### octopus_energy.call_graphql_operation
 
 Set `operation` to a field from the catalogue, `operation_type` to `query` or `mutation` (default `query`), and `arguments` to the root field's inputs as a mapping. If the operation requires an `accountNumber` and you leave it out, the action uses the selected integration account's number. Optional `accountNumber` arguments are omitted unless you explicitly supply one. The selected account's API key authorizes the request.

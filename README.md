@@ -40,7 +40,7 @@ There are multiple ways of installing the integration. Once you've installed the
 
 ### HACS
 
-[![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=for-the-badge)](https://github.com/hacs/integration)
+[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge)](https://github.com/hacs/integration)
 
 This fork can be installed as a custom repository in HACS or Home Assistant Marketplace.
 
