@@ -154,6 +154,12 @@ def test_snapshot_exposes_customer_query_and_mutation_with_typed_arguments():
   ("mutation", "createOnSiteJobsAppointment", {
     "appointmentBookingSessionId": "fixture", "slotId": "slot", "comments": "doorbell",
   }),
+  ("mutation", "createOnSiteJobsAppointmentWithDate", {
+    "appointmentBookingSessionId": "fixture", "preferredDate": "2027-01-08",
+  }),
+  ("mutation", "createOnSiteJobsAppointmentWithDate", {
+    "requestId": "fixture", "appointmentBookingDetails": {}, "preferredDate": "2027-01-08",
+  }),
 ])
 def test_customer_message_and_appointment_arguments(kind, name, arguments):
   document, variables = build_customer_graphql_request(
@@ -164,3 +170,15 @@ def test_customer_message_and_appointment_arguments(kind, name, arguments):
   assert field.name.value == name
   assert {arg.name.value for arg in field.arguments} == arguments.keys()
   assert variables == arguments
+
+
+def test_configure_export_requires_explicit_meter_input():
+  catalog = load_customer_graphql_catalog()
+  arguments = {"input": {"deviceId": "fixture-device", "exportMpan": "fixture-mpan"}}
+  document, variables = build_customer_graphql_request(
+    catalog, "A-TEST", "mutation", "configureExport", arguments, "{ requestReference }",
+  )
+  assert "$input: ConfigureExportInput!" in document
+  assert variables == arguments
+  with pytest.raises(ValueError, match="Required GraphQL arguments.*input"):
+    build_customer_graphql_request(catalog, "A-TEST", "mutation", "configureExport", {}, "{ requestReference }")

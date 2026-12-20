@@ -742,6 +742,22 @@
         "return_type": "CompleteUserInputRequiredForSmartFlexOnboarding",
         "selection_required": true
       },
+      "configureExport": {
+        "arguments": {
+          "input": {
+            "required": true,
+            "type": "ConfigureExportInput!"
+          }
+        },
+        "deprecated": false,
+        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/mutations/configureexport/",
+        "permission_expression": "Can commission smart meters",
+        "permissions": [
+          "Can commission smart meters"
+        ],
+        "return_type": "ConfigureExport",
+        "selection_required": true
+      },
       "confirmSiteworksAppointmentSlot": {
         "arguments": {
           "input": {
@@ -969,23 +985,6 @@
           "Can create payment instructions"
         ],
         "return_type": "CreateDirectDebitInstruction",
-        "selection_required": true
-      },
-      "createElectricJuiceCredit": {
-        "arguments": {
-          "input": {
-            "required": true,
-            "type": "CreateElectricJuiceCreditInput!"
-          }
-        },
-        "deprecated": false,
-        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/mutations/createelectricjuicecredit/",
-        "permission_expression": "Can access ev public charging queries AND Can add credits to accounts",
-        "permissions": [
-          "Can access ev public charging queries",
-          "Can add credits to accounts"
-        ],
-        "return_type": "CreateElectricJuiceCredit",
         "selection_required": true
       },
       "createElectricityMeterAccumulationReading": {
@@ -1270,22 +1269,6 @@
         "return_type": "CreateMetadata",
         "selection_required": true
       },
-      "createMfaDevice": {
-        "arguments": {
-          "input": {
-            "required": true,
-            "type": "CreateMfaDeviceInputType!"
-          }
-        },
-        "deprecated": true,
-        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/mutations/createmfadevice/",
-        "permission_expression": "Can create mfa device",
-        "permissions": [
-          "Can create mfa device"
-        ],
-        "return_type": "CreateMfaDevice",
-        "selection_required": true
-      },
       "createOctoplusRewardContactLink": {
         "arguments": {
           "accountNumber": {
@@ -1362,8 +1345,12 @@
       "createOnSiteJobsAppointmentWithDate": {
         "arguments": {
           "appointmentBookingDetails": {
-            "required": true,
-            "type": "OnSiteJobsAppointmentBookingDetailsInput!"
+            "required": false,
+            "type": "OnSiteJobsAppointmentBookingDetailsInput"
+          },
+          "appointmentBookingSessionId": {
+            "required": false,
+            "type": "UUID"
           },
           "deadlineDate": {
             "required": false,
@@ -1379,8 +1366,8 @@
             "type": "Date!"
           },
           "requestId": {
-            "required": true,
-            "type": "UUID!"
+            "required": false,
+            "type": "UUID"
           }
         },
         "deprecated": false,
@@ -1796,22 +1783,6 @@
           "Can delete knowledge database articles"
         ],
         "return_type": "DeleteKnowledgeDatabaseArticle",
-        "selection_required": true
-      },
-      "deleteMfaDevice": {
-        "arguments": {
-          "input": {
-            "required": true,
-            "type": "DeleteMfaDeviceInputType!"
-          }
-        },
-        "deprecated": true,
-        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/mutations/deletemfadevice/",
-        "permission_expression": "Can delete mfa device",
-        "permissions": [
-          "Can delete mfa device"
-        ],
-        "return_type": "DeleteMfaDevice",
         "selection_required": true
       },
       "deletePropertyDescendants": {
@@ -4995,20 +4966,6 @@
         "return_type": "UpdateUserMutation",
         "selection_required": true
       },
-      "updateUserDetails": {
-        "arguments": {
-          "input": {
-            "required": true,
-            "type": "UpdateAccountUserMutationInput!"
-          }
-        },
-        "deprecated": true,
-        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/mutations/updateuserdetails/",
-        "permission_expression": "",
-        "permissions": [],
-        "return_type": "UpdateAccountUserMutationPayload",
-        "selection_required": true
-      },
       "validateAddress": {
         "arguments": {
           "input": {
@@ -5037,22 +4994,6 @@
           "Can create accounts"
         ],
         "return_type": "ValidateEmail",
-        "selection_required": true
-      },
-      "validateMfaDevice": {
-        "arguments": {
-          "input": {
-            "required": true,
-            "type": "ValidateMfaDeviceInputType!"
-          }
-        },
-        "deprecated": true,
-        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/mutations/validatemfadevice/",
-        "permission_expression": "Can validate mfa device",
-        "permissions": [
-          "Can validate mfa device"
-        ],
-        "return_type": "ValidateMfaDevice",
         "selection_required": true
       },
       "validatePhone": {
@@ -8308,17 +8249,6 @@
         "return_type": "MeterPointInterface",
         "selection_required": true
       },
-      "mfaDevices": {
-        "arguments": {},
-        "deprecated": true,
-        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/queries/mfadevices/",
-        "permission_expression": "Can query mfa device",
-        "permissions": [
-          "Can query mfa device"
-        ],
-        "return_type": "[MfaDevice]",
-        "selection_required": true
-      },
       "multipleElectricityMeterPointsForAddress": {
         "arguments": {
           "address": {
@@ -9929,15 +9859,15 @@
   },
   "source": {
     "customer_counts": {
-      "mutation": 313,
-      "query": 229
+      "mutation": 309,
+      "query": 228
     },
     "documented_counts": {
-      "mutation": 513,
+      "mutation": 508,
       "query": 323
     },
     "reference_site_versions": [
-      "285169"
+      "287179"
     ],
     "reference_url": "https://developer.oegb-kraken.energy/graphql/reference/",
     "schema_endpoint": "https://api.oegb-kraken.energy/v1/graphql/",
