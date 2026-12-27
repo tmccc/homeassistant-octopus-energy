@@ -3752,20 +3752,6 @@
         "return_type": "SetVehicleChargingPreferences",
         "selection_required": true
       },
-      "shareGoodsQuote": {
-        "arguments": {
-          "input": {
-            "required": true,
-            "type": "ShareGoodsQuoteInput!"
-          }
-        },
-        "deprecated": false,
-        "docs_url": "https://developer.oegb-kraken.energy/graphql/reference/mutations/sharegoodsquote/",
-        "permission_expression": "",
-        "permissions": [],
-        "return_type": "ShareGoodsQuote",
-        "selection_required": true
-      },
       "skipSsdPayment": {
         "arguments": {
           "input": {
@@ -9859,15 +9845,15 @@
   },
   "source": {
     "customer_counts": {
-      "mutation": 309,
+      "mutation": 308,
       "query": 228
     },
     "documented_counts": {
-      "mutation": 508,
+      "mutation": 507,
       "query": 323
     },
     "reference_site_versions": [
-      "287179"
+      "287826"
     ],
     "reference_url": "https://developer.oegb-kraken.energy/graphql/reference/",
     "schema_endpoint": "https://api.oegb-kraken.energy/v1/graphql/",
